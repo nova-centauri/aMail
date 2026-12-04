@@ -615,6 +615,83 @@ export function discoverSearchMailboxes(folders) {
   return [...special, ...extra];
 }
 
+const ATTACHMENT_LOOKUP_SKIP_ROLES = new Set(['sent', 'drafts']);
+
+/**
+ * Folders to search when a stored UID is gone: the same mailbox first, then
+ * All Mail (`\\All`), then every other selectable folder. Never Sent or Drafts.
+ */
+export function attachmentLookupMailboxes(folders, storedMailbox) {
+  const list = Array.isArray(folders) ? folders.filter(Boolean) : [];
+  const descriptors = discoverSearchMailboxes(list)
+    .filter((item) => !ATTACHMENT_LOOKUP_SKIP_ROLES.has(item.role));
+  const allMail = list.find((folder) => hasSpecialUse(folder, ['\\All']))?.path
+    || descriptors.find((item) => item.allMailMirror)?.mailbox
+    || null;
+  const ordered = [];
+  const seen = new Set();
+  const add = (mailbox) => {
+    if (!mailbox || seen.has(mailbox)) return;
+    seen.add(mailbox);
+    ordered.push(mailbox);
+  };
+  add(storedMailbox);
+  add(allMail);
+  for (const item of descriptors) add(item.mailbox);
+  return ordered.slice(0, RECONCILE_MAX_FOLDERS);
+}
+
+/**
+ * The stored UID is gone (archived or filed). Find the same RFC Message-ID in
+ * another folder. Read-only: the caller fetches from the new location without
+ * changing local rows, flags, or the analyzed queue.
+ */
+async function locateMovedAttachment(client, message) {
+  const rfcId = normalizeMessageIds(message.messageId)[0];
+  if (!rfcId || typeof client?.list !== 'function' || typeof client?.search !== 'function') return null;
+  let folders;
+  try {
+    folders = await client.list();
+  } catch {
+    return null;
+  }
+  for (const mailbox of attachmentLookupMailboxes(folders, message.mailbox || 'INBOX')) {
+    let folderLock;
+    try {
+      folderLock = await client.getMailboxLock(mailbox, { readOnly: true });
+      const uids = await client.search({ header: { 'message-id': rfcId } }, { uid: true });
+      const live = Array.isArray(uids)
+        ? [...new Set(uids.map(Number).filter((uid) => Number.isSafeInteger(uid) && uid > 0))]
+        : [];
+      if (!live.length) {
+        folderLock.release();
+        continue;
+      }
+      const byId = new Map();
+      const record = (id, uid) => {
+        if (!id) return;
+        byId.set(id, byId.has(id) ? null : uid);
+      };
+      if (typeof client.fetch === 'function') {
+        for await (const item of client.fetch(live.join(','), { uid: true, envelope: true }, { uid: true })) {
+          record(normalizeMessageIds(item.envelope?.messageId)[0], Number(item.uid));
+        }
+      } else {
+        for (const uid of live) {
+          const item = await client.fetchOne(uid, { uid: true, envelope: true }, { uid: true });
+          record(normalizeMessageIds(item?.envelope?.messageId)[0], uid);
+        }
+      }
+      const uid = byId.get(rfcId);
+      if (Number.isSafeInteger(uid) && uid > 0) return { mailbox, uid, lock: folderLock };
+      folderLock.release();
+    } catch {
+      folderLock?.release();
+    }
+  }
+  return null;
+}
+
 export function delay(ms, abort) {
   const wait = Math.max(0, Number(ms) || 0);
   if (!wait) return Promise.resolve();
@@ -2769,12 +2846,16 @@ export function createMailService({
    * list, fails instead of returning the wrong file. Size is checked from the
    * structure before any download and again on the decoded bytes.
    */
-  async function fetchAttachmentPart({ client, message, resolvedIndex, meta, rawMeta, strict, byteLimit, tooLarge }) {
-    const structure = await client.fetchOne(message.uid, { uid: true, envelope: true, bodyStructure: true }, { uid: true });
-    if (!structure?.bodyStructure) {
+  async function fetchAttachmentPart({
+    client, message, uid = message.uid, resolvedIndex, meta, rawMeta, strict, byteLimit, tooLarge, relocated = false,
+  }) {
+    const structure = await client.fetchOne(uid, { uid: true, envelope: true, bodyStructure: true }, { uid: true });
+    if (!structure) return null;
+    if (!structure.bodyStructure) {
       throw new NotFoundError('This message is no longer in its mailbox on the server.');
     }
-    if (strict && (Number(structure.uid) !== message.uid
+    const verify = strict || relocated;
+    if (verify && (Number(structure.uid) !== Number(uid)
       || String(structure.envelope?.messageId || '').trim() !== String(message.messageId || '').trim())) {
       throw attachmentIdentityError();
     }
@@ -2782,13 +2863,13 @@ export function createMailService({
     const node = parts[resolvedIndex];
     if (!node) throw new NotFoundError('Attachment not found in the original message.');
     const expectedPart = typeof rawMeta?.part === 'string' ? rawMeta.part : null;
-    if ((expectedPart && expectedPart !== node.part) || (strict && meta?.filename && meta.filename !== node.filename)) {
+    if ((expectedPart && expectedPart !== node.part) || (verify && meta?.filename && meta.filename !== node.filename)) {
       throw attachmentIdentityError();
     }
     // Refuse early only when the file is surely too large; the decoded
     // download below enforces the exact limit.
     if (strict && minDecodedSize(node.encodedSize, node.encoding) > byteLimit) throw tooLarge();
-    const downloaded = await downloadPart(client, message.uid, node.part, strict ? byteLimit : MAX_AGENT_ATTACHMENT_BYTES);
+    const downloaded = await downloadPart(client, uid, node.part, strict ? byteLimit : MAX_AGENT_ATTACHMENT_BYTES);
     if (!downloaded) throw new NotFoundError('Attachment not found in the original message.');
     if (downloaded.truncated) throw tooLarge();
     return {
@@ -2867,6 +2948,7 @@ export function createMailService({
       throw attachmentIdentityError();
     }
 
+    const usePart = message.sourceImported === false || typeof rawMeta?.part === 'string';
     const { account, credentials } = accountAndCredentials(message.accountId);
     if (strict && account.id !== message.accountId) throw attachmentIdentityError();
     const configuredMaxMessageBytes = Number.isSafeInteger(config.syncMaxMessageBytes) && config.syncMaxMessageBytes > 0
@@ -2877,6 +2959,52 @@ export function createMailService({
     const client = newImapClient(account, credentials);
     let lock;
     let operation = 'connect';
+    const sourceUnavailable = () => new ServiceUnavailableError(
+      'The original message could not be downloaded for this attachment.',
+      'ATTACHMENT_SOURCE_UNAVAILABLE',
+    );
+    const missingOnServer = () => (usePart
+      ? new NotFoundError('This message is no longer in its mailbox on the server.')
+      : sourceUnavailable());
+
+    async function readAtUid(uid, { relocated = false } = {}) {
+      const verify = strict || relocated;
+      if (usePart) {
+        operation = 'fetch_structure';
+        return fetchAttachmentPart({
+          client, message, uid, resolvedIndex, meta, rawMeta, strict, byteLimit, tooLarge, relocated,
+        });
+      }
+      operation = 'fetch_source';
+      const sourceMessage = await client.fetchOne(uid, {
+        uid: true,
+        source: { start: 0, maxLength: maxMessageBytes + 1 },
+      }, { uid: true });
+      if (!sourceMessage) return null;
+      const source = sourceMessage.source;
+      if (!Buffer.isBuffer(source) || source.length > maxMessageBytes) {
+        throw sourceUnavailable();
+      }
+      if (verify && sourceMessage.uid !== uid) throw attachmentIdentityError();
+      operation = 'parse_source';
+      const parsed = await simpleParser(source);
+      if (verify && parsed.messageId !== message.messageId) throw attachmentIdentityError();
+      const picked = verify ? strictParsedAttachment(parsed.attachments, resolvedIndex, meta)
+        : pickParsedAttachment(parsed.attachments, resolvedIndex, meta);
+      if (verify && !picked) throw attachmentIdentityError();
+      const body = picked?.content;
+      if (!Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
+        throw new NotFoundError('Attachment not found in the original message.');
+      }
+      if (strict && body.length > byteLimit) throw tooLarge();
+      return {
+        filename: picked.filename || meta.filename || 'attachment',
+        contentType: picked.contentType || meta.contentType || 'application/octet-stream',
+        body: Buffer.from(body),
+        contentId: picked.cid || meta.contentId || null,
+      };
+    }
+
     try {
       await client.connect();
       operation = 'open_mailbox';
@@ -2885,45 +3013,27 @@ export function createMailService({
         || (previousUidValidity != null && String(previousUidValidity) !== String(client.mailbox?.uidValidity)))) {
         throw attachmentIdentityError();
       }
-      // A message imported without its full source (too large, or only seen
-      // by a search) lists files from BODYSTRUCTURE. Download that one part
-      // instead of a source that would be refused or would not parse into the
-      // same attachment list.
-      if (message.sourceImported === false || typeof rawMeta?.part === 'string') {
-        operation = 'fetch_structure';
-        const value = await fetchAttachmentPart({
-          client, message, resolvedIndex, meta, rawMeta, strict, byteLimit, tooLarge,
-        });
-        if (!strict) rememberAttachment(cacheKey, value);
-        return value;
+      let value = await readAtUid(message.uid);
+      if (value == null) {
+        operation = 'relocate';
+        lock?.release();
+        lock = null;
+        const located = await locateMovedAttachment(client, message);
+        if (!located) {
+          logger.info({ accountId: account.id, messageId, mailbox: message.mailbox }, 'Attachment fetch could not relocate a missing message');
+          throw missingOnServer();
+        }
+        logger.info({
+          accountId: account.id,
+          messageId,
+          fromMailbox: message.mailbox,
+          toMailbox: located.mailbox,
+          uid: located.uid,
+        }, 'Attachment fetch relocated a missing message');
+        lock = located.lock;
+        value = await readAtUid(located.uid, { relocated: true });
+        if (value == null) throw missingOnServer();
       }
-      operation = 'fetch_source';
-      const sourceMessage = await client.fetchOne(message.uid, {
-        uid: true,
-        source: { start: 0, maxLength: maxMessageBytes + 1 },
-      }, { uid: true });
-      const source = sourceMessage?.source;
-      if (!Buffer.isBuffer(source) || source.length > maxMessageBytes) {
-        throw new ServiceUnavailableError('The original message could not be downloaded for this attachment.', 'ATTACHMENT_SOURCE_UNAVAILABLE');
-      }
-      if (strict && sourceMessage.uid !== message.uid) throw attachmentIdentityError();
-      operation = 'parse_source';
-      const parsed = await simpleParser(source);
-      if (strict && parsed.messageId !== message.messageId) throw attachmentIdentityError();
-      const picked = strict ? strictParsedAttachment(parsed.attachments, resolvedIndex, meta)
-        : pickParsedAttachment(parsed.attachments, resolvedIndex, meta);
-      if (strict && !picked) throw attachmentIdentityError();
-      const body = picked?.content;
-      if (!Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
-        throw new NotFoundError('Attachment not found in the original message.');
-      }
-      if (strict && body.length > byteLimit) throw tooLarge();
-      const value = {
-        filename: picked.filename || meta.filename || 'attachment',
-        contentType: picked.contentType || meta.contentType || 'application/octet-stream',
-        body: Buffer.from(body),
-        contentId: picked.cid || meta.contentId || null,
-      };
       if (!strict) rememberAttachment(cacheKey, value);
       return value;
     } catch (error) {

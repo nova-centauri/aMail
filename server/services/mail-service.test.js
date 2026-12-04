@@ -3,6 +3,7 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import {
+  attachmentLookupMailboxes,
   buildImapOptions,
   buildSmtpOptions,
   classifyMailConnectionError,
@@ -17,6 +18,7 @@ import {
 } from './mail-service.js';
 import { encryptJson } from './crypto.js';
 import { parseMailboxQuery } from '../mail/search-query.js';
+import { createFakeImapServer } from './fake-imap.test-support.js';
 
 const config = {
   allowInsecureTls: false,
@@ -1983,6 +1985,263 @@ test('strict attachment download bounds metadata, stored bytes, decoded bytes, a
   assert.equal(sourceOversize.state.sourceMaxLength, 33);
   assert.equal(sourceOversize.state.releases, 1);
   assert.equal(sourceOversize.state.logouts, 1);
+});
+
+const relocateFolders = [
+  { path: 'INBOX', name: 'INBOX', specialUse: '\\Inbox' },
+  { path: 'Sent', name: 'Sent', specialUse: '\\Sent' },
+  { path: 'Drafts', name: 'Drafts', specialUse: '\\Drafts' },
+  { path: '[Gmail]/All Mail', name: 'All Mail', specialUse: '\\All' },
+  { path: '[Gmail]/Trash', name: 'Trash', specialUse: '\\Trash' },
+  { path: 'Receipts', name: 'Receipts' },
+];
+
+function attachmentSource({ messageId = '<invoice@example.test>', filename = 'invoice.pdf', content = Buffer.from('%PDF-1.4 attachment-bytes') } = {}) {
+  return {
+    content,
+    raw: Buffer.from([
+      'From: Billing <billing@example.test>',
+      'To: Owner <owner@example.test>',
+      'Subject: Invoice',
+      `Message-ID: ${messageId}`,
+      'Date: Thu, 13 Aug 2026 12:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="bound"',
+      '',
+      '--bound',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Invoice attached.',
+      '--bound',
+      'Content-Type: application/pdf',
+      `Content-Disposition: attachment; filename="${filename}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      content.toString('base64'),
+      '--bound--',
+      '',
+    ].join('\r\n')),
+  };
+}
+
+function relocateHarness({
+  folders = relocateFolders,
+  storedMailbox = 'INBOX',
+  storedUid = 99,
+  placements = [],
+  messageOverrides = {},
+} = {}) {
+  const pdf = Buffer.from('%PDF-1.4 attachment-bytes');
+  const matching = attachmentSource({ content: pdf });
+  const imap = createFakeImapServer({ folders });
+  for (const item of placements) {
+    imap.state.seed(item.mailbox, item.raw || matching.raw);
+  }
+  const state = {
+    opened: [],
+    searches: [],
+    logs: [],
+    mutations: [],
+    flags: 0,
+    row: {
+      id: 'reloc-message',
+      accountId: 'reloc-account',
+      mailbox: storedMailbox,
+      uid: storedUid,
+      messageId: '<invoice@example.test>',
+      attachments: [{ index: 0, filename: 'invoice.pdf', contentType: 'application/pdf', size: pdf.length }],
+      ...messageOverrides,
+    },
+  };
+  class TrackingClient extends imap.FakeImapClient {
+    async getMailboxLock(path, options) {
+      state.opened.push({ path, options });
+      return super.getMailboxLock(path, options);
+    }
+    async search(query, options) {
+      state.searches.push({ mailbox: this.mailbox?.path, query, options });
+      return super.search(query, options);
+    }
+    async messageFlagsAdd() {
+      state.flags += 1;
+      throw new Error('must not mark');
+    }
+  }
+  const account = {
+    id: 'reloc-account',
+    email: 'owner@example.test',
+    credential_ciphertext: encryptJson({ username: 'owner@example.test', password: 'app-password' }, config.credentialKey),
+    imap_host: 'imap.example.test',
+    imap_port: 993,
+    imap_secure: 1,
+    provider: 'gmail',
+  };
+  const service = createMailService({
+    config,
+    repos: {
+      accounts: { getRaw: (id) => id === account.id ? account : null },
+      messages: {
+        get: (id) => id === state.row.id ? state.row : null,
+        getRaw: () => ({ attachments_json: '[]' }),
+        setState() { state.mutations.push('state'); throw new Error('must not mark'); },
+        relocate() { state.mutations.push('relocate'); throw new Error('must not relocate'); },
+      },
+      sync: { get() { return { uid_validity: 7 }; } },
+    },
+    logger: {
+      info(...args) { state.logs.push(['info', ...args]); },
+      warn() {},
+    },
+    ImapClient: TrackingClient,
+  });
+  return { service, state, pdf, matching, imap };
+}
+
+function relocateLog(state, message) {
+  return state.logs.filter((entry) => entry[0] === 'info' && entry[2] === message);
+}
+
+test('attachment lookup skips Sent and Drafts and prefers All Mail after the stored mailbox', () => {
+  assert.deepEqual(attachmentLookupMailboxes(relocateFolders, 'INBOX'), [
+    'INBOX',
+    '[Gmail]/All Mail',
+    '[Gmail]/Trash',
+    'Receipts',
+  ]);
+});
+
+test('attachment fetch still uses the stored UID when that copy is present', async () => {
+  const { service, state, pdf, matching, imap } = relocateHarness();
+  const uid = imap.state.seed('INBOX', matching.raw);
+  state.row.uid = uid;
+
+  const fetched = await service.fetchAttachment(state.row.id, 0, { strict: true });
+
+  assert.deepEqual(fetched.body, pdf);
+  assert.deepEqual(state.searches, []);
+  assert.deepEqual(state.opened.map((item) => item.path), ['INBOX']);
+  assert.equal(relocateLog(state, 'Attachment fetch relocated a missing message').length, 0);
+  assert.equal(relocateLog(state, 'Attachment fetch could not relocate a missing message').length, 0);
+  assert.equal(state.row.uid, uid);
+  assert.equal(state.row.mailbox, 'INBOX');
+  assert.deepEqual(state.mutations, []);
+  assert.equal(state.flags, 0);
+  await service.close();
+});
+
+test('attachment fetch finds a message that moved to All Mail', async () => {
+  const matching = attachmentSource();
+  const { service, state, pdf } = relocateHarness({
+    placements: [{ mailbox: '[Gmail]/All Mail', raw: matching.raw }],
+  });
+
+  const fetched = await service.fetchAttachment(state.row.id, 0, { strict: true });
+
+  assert.deepEqual(fetched.body, pdf);
+  assert.equal(fetched.filename, 'invoice.pdf');
+  const [hit] = relocateLog(state, 'Attachment fetch relocated a missing message');
+  assert.ok(hit);
+  assert.deepEqual(hit[1], {
+    accountId: 'reloc-account',
+    messageId: 'reloc-message',
+    fromMailbox: 'INBOX',
+    toMailbox: '[Gmail]/All Mail',
+    uid: 1,
+  });
+  assert.equal(JSON.stringify(state.logs).includes('Invoice attached'), false);
+  assert.equal(state.row.mailbox, 'INBOX');
+  assert.equal(state.row.uid, 99);
+  assert.deepEqual(state.mutations, []);
+  assert.equal(state.flags, 0);
+  assert.equal(state.searches.some((item) => item.mailbox === 'Sent' || item.mailbox === 'Drafts'), false);
+  assert.ok(state.opened.every((item) => item.options?.readOnly === true));
+  await service.close();
+});
+
+test('attachment fetch finds a message filed in another folder', async () => {
+  const matching = attachmentSource();
+  const { service, state, pdf } = relocateHarness({
+    placements: [{ mailbox: 'Receipts', raw: matching.raw }],
+  });
+
+  const fetched = await service.fetchAttachment(state.row.id, 0, { strict: true });
+
+  assert.deepEqual(fetched.body, pdf);
+  const [hit] = relocateLog(state, 'Attachment fetch relocated a missing message');
+  assert.equal(hit[1].toMailbox, 'Receipts');
+  assert.ok(state.searches.some((item) => item.mailbox === '[Gmail]/All Mail'));
+  assert.equal(state.searches.some((item) => item.mailbox === 'Sent' || item.mailbox === 'Drafts'), false);
+  assert.equal(state.row.mailbox, 'INBOX');
+  assert.deepEqual(state.mutations, []);
+  await service.close();
+});
+
+test('attachment fetch does not read a Message-ID hit in Sent or Drafts', async () => {
+  const matching = attachmentSource();
+  const { service, state } = relocateHarness({
+    placements: [
+      { mailbox: 'Sent', raw: matching.raw },
+      { mailbox: 'Drafts', raw: matching.raw },
+    ],
+  });
+
+  await assert.rejects(
+    service.fetchAttachment(state.row.id, 0, { strict: true }),
+    { code: 'ATTACHMENT_SOURCE_UNAVAILABLE' },
+  );
+  assert.equal(relocateLog(state, 'Attachment fetch could not relocate a missing message').length, 1);
+  assert.equal(state.searches.some((item) => item.mailbox === 'Sent' || item.mailbox === 'Drafts'), false);
+  assert.equal(state.opened.some((item) => item.path === 'Sent' || item.path === 'Drafts'), false);
+  assert.deepEqual(state.mutations, []);
+  await service.close();
+});
+
+test('attachment fetch rejects a Message-ID match whose file does not match', async () => {
+  const other = attachmentSource({ filename: 'other.pdf', content: Buffer.from('%PDF-1.4 other-file') });
+  const { service, state } = relocateHarness({
+    placements: [{ mailbox: '[Gmail]/All Mail', raw: other.raw }],
+  });
+
+  await assert.rejects(
+    service.fetchAttachment(state.row.id, 0, { strict: true }),
+    { code: 'ATTACHMENT_IDENTITY_UNVERIFIED' },
+  );
+  assert.equal(relocateLog(state, 'Attachment fetch relocated a missing message').length, 1);
+  assert.deepEqual(state.mutations, []);
+  await service.close();
+});
+
+test('attachment fetch keeps ATTACHMENT_SOURCE_UNAVAILABLE when the message is gone', async () => {
+  const { service, state } = relocateHarness();
+
+  await assert.rejects(
+    service.fetchAttachment(state.row.id, 0, { strict: true }),
+    { code: 'ATTACHMENT_SOURCE_UNAVAILABLE', message: 'The original message could not be downloaded for this attachment.' },
+  );
+  const [miss] = relocateLog(state, 'Attachment fetch could not relocate a missing message');
+  assert.deepEqual(miss[1], { accountId: 'reloc-account', messageId: 'reloc-message', mailbox: 'INBOX' });
+  assert.equal(state.row.uid, 99);
+  assert.deepEqual(state.mutations, []);
+  await service.close();
+});
+
+test('attachment fetch finds the same mailbox copy under a new UID', async () => {
+  const { service, state, pdf, matching, imap } = relocateHarness({ storedUid: 1 });
+  const gone = imap.state.seed('INBOX', matching.raw);
+  assert.equal(gone, 1);
+  imap.state.expunge('INBOX', gone);
+  const live = imap.state.seed('INBOX', matching.raw);
+  assert.equal(live, 2);
+
+  const fetched = await service.fetchAttachment(state.row.id, 0, { strict: true });
+
+  assert.deepEqual(fetched.body, pdf);
+  const [hit] = relocateLog(state, 'Attachment fetch relocated a missing message');
+  assert.equal(hit[1].toMailbox, 'INBOX');
+  assert.equal(hit[1].uid, 2);
+  assert.equal(state.row.uid, 1, 'the local row is left on the old UID');
+  assert.deepEqual(state.mutations, []);
+  await service.close();
 });
 
 function searchHarness({
