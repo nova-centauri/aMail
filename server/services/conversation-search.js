@@ -42,14 +42,22 @@ function accountPredicate(accountIds, params) {
   return { sql: `m.account_id IN (${placeholders.join(', ')})`, ids };
 }
 
-function existsInThread(alias, extraSql) {
+function existsInThread(alias, extraSql, seekThread = true) {
+  // Seek the thread, never the account. Without INDEXED BY, SQLite picks
+  // idx_messages_analyzed (account_id) and re-reads every message per thread.
+  const indexedBy = seekThread ? ' INDEXED BY idx_messages_thread' : '';
   return `EXISTS (
-      SELECT 1 FROM messages ${alias}
+      SELECT 1 FROM messages ${alias}${indexedBy}
       WHERE ${alias}.thread_id = stats.thread_id
         AND ${alias}.account_id = stats.account_id
         AND ${folderPredicate(alias)}
         AND (${extraSql})
     )`;
+}
+
+function accountSqlFor(accountSql, alias) {
+  if (alias === 'm') return accountSql;
+  return accountSql.replaceAll('m.', `${alias}.`);
 }
 
 function likeHaystack(alias, columns, param) {
@@ -109,6 +117,131 @@ function fromHitsCte(accountSql, fromValues, params) {
   return `from_hits AS MATERIALIZED (
       ${arms.join('\n      INTERSECT\n      ')}
     )`;
+}
+
+function ftsHitsCte(accountSql, params, extraThreadIds) {
+  const extra = [...new Set((extraThreadIds || []).filter(Boolean))];
+  extra.forEach((id, index) => {
+    params[`extraThread${index}`] = id;
+  });
+  const extraUnion = extra.length
+    ? `
+      UNION
+      SELECT DISTINCT m.thread_id AS thread_id, m.account_id AS account_id
+      FROM messages m
+      WHERE ${accountSql}
+        AND ${folderPredicate('m')}
+        AND m.thread_id IN (${extra.map((_, index) => `@extraThread${index}`).join(', ')})`
+    : '';
+  return `fts_hits AS MATERIALIZED (
+      SELECT DISTINCT fts_m.thread_id AS thread_id, fts_m.account_id AS account_id
+      FROM messages_fts
+      JOIN messages fts_m ON fts_m.rowid = messages_fts.rowid
+      WHERE messages_fts MATCH @ftsQuery
+        AND ${accountSqlFor(accountSql, 'fts_m')}
+        AND ${folderPredicate('fts_m')}${extraUnion}
+    )`;
+}
+
+function likeHitsCte(name, accountSql, values, params, columns, keyPrefix) {
+  const arms = values.map((value, index) => {
+    const key = `${keyPrefix}${index}`;
+    params[key] = likeContains(value);
+    return `SELECT DISTINCT m.thread_id AS thread_id, m.account_id AS account_id
+      FROM messages m
+      WHERE ${accountSql}
+        AND ${folderPredicate('m')}
+        AND (${likeHaystack('m', columns, `@${key}`)})`;
+  });
+  return `${name} AS MATERIALIZED (
+      ${arms.join('\n      INTERSECT\n      ')}
+    )`;
+}
+
+function personHitsCte(accountSql, emails, params) {
+  const personSql = emails.map((email, index) => {
+    const key = `person${index}`;
+    params[key] = email;
+    return `lower(m.from_email) = @${key}
+        OR instr(lower(m.from_name), @${key}) > 0
+        OR instr(lower(m.to_json), @${key}) > 0
+        OR instr(lower(m.cc_json), @${key}) > 0
+        OR instr(lower(COALESCE(m.reply_to_json, '')), @${key}) > 0`;
+  }).join('\n        OR ');
+  return `person_hits AS MATERIALIZED (
+      SELECT DISTINCT m.thread_id AS thread_id, m.account_id AS account_id
+      FROM messages m
+      WHERE ${accountSql}
+        AND ${folderPredicate('m')}
+        AND (${personSql})
+    )`;
+}
+
+function rankedSourceFromHits(hitsRelation, accountSql) {
+  return `FROM ${hitsRelation} hits
+      CROSS JOIN messages m INDEXED BY idx_messages_thread
+      WHERE m.thread_id = hits.thread_id
+        AND m.account_id = hits.account_id
+        AND ${accountSql}
+        AND ${folderPredicate('m')}`;
+}
+
+const SEARCH_HITS_TABLE = 'search_thread_hits';
+
+function isQueryOnly(db) {
+  const value = db.pragma('query_only', { simple: true });
+  return value === 1 || value === 'on' || value === true;
+}
+
+/**
+ * Run page, count, and category statements. When a candidate hit set exists,
+ * materialize it once into a temp table so the three statements do not each
+ * redo the FTS lookup or folder pass.
+ */
+export function executeConversationSearch(db, built) {
+  if (built.empty) return { threadIds: [], total: 0, categoryCounts: [] };
+
+  const runQueries = (pageSql, countSql, categorySql) => {
+    const pageRows = db.prepare(pageSql).all(built.params);
+    const threadIds = pageRows.map((row) => row.threadId);
+    const categoryCounts = db.prepare(categorySql).all(built.params);
+    if (built.deriveTotalFromCategories) {
+      const selected = String(built.params.category || '');
+      const total = selected
+        ? Number(categoryCounts.find((row) => row.category === selected)?.count) || 0
+        : categoryCounts.reduce((sum, row) => sum + (Number(row.count) || 0), 0);
+      return { threadIds, total, categoryCounts };
+    }
+    const pageTotal = built.cheap && pageRows.length && pageRows[0].total != null
+      ? Number(pageRows[0].total)
+      : null;
+    const total = pageTotal != null
+      ? pageTotal
+      : (built.cheap && (Number(built.params.offset) || 0) === 0 && !pageRows.length
+        ? 0
+        : (Number(db.prepare(countSql).get(built.params)?.total) || 0));
+    return { threadIds, total, categoryCounts };
+  };
+
+  if (!built.hitsSql) {
+    return runQueries(built.pageSql, built.countSql, built.categorySql);
+  }
+
+  const wasQueryOnly = isQueryOnly(db);
+  if (wasQueryOnly) db.pragma('query_only = OFF');
+  try {
+    db.exec(`DROP TABLE IF EXISTS temp.${SEARCH_HITS_TABLE}`);
+    db.exec(`CREATE TEMP TABLE ${SEARCH_HITS_TABLE} (
+      thread_id TEXT NOT NULL,
+      account_id TEXT NOT NULL
+    )`);
+    db.prepare(`INSERT INTO ${SEARCH_HITS_TABLE} ${built.hitsSql}`).run(built.params);
+    db.exec(`CREATE INDEX ${SEARCH_HITS_TABLE}_thread ON ${SEARCH_HITS_TABLE}(thread_id, account_id)`);
+    return runQueries(built.pageSqlFromHits, built.countSqlFromHits, built.categorySqlFromHits);
+  } finally {
+    try { db.exec(`DROP TABLE IF EXISTS temp.${SEARCH_HITS_TABLE}`); } catch { /* already dropped */ }
+    if (wasQueryOnly) db.pragma('query_only = ON');
+  }
 }
 
 /**
@@ -294,6 +427,7 @@ export function buildConversationSearch(input = {}) {
     offset = 0,
     nowIso,
     forceWindowed = false,
+    forceFullScan = false,
   } = input;
   const params = {
     folder,
@@ -315,17 +449,28 @@ export function buildConversationSearch(input = {}) {
     };
   }
 
+  const query = parsed && mailboxQueryIsActive(parsed) ? parsed : null;
+  const fromValues = query?.from?.length ? query.from : [];
+  const emails = [...new Set((personEmails || []).map((email) => String(email || '').trim().toLowerCase()).filter(Boolean))];
+  const useCandidateHits = !forceFullScan;
   const filters = [];
+  const hitCtes = [];
+  const hitNames = [];
+
   if (ftsQuery) {
     params.ftsQuery = ftsQuery;
-    const extra = [...new Set((extraThreadIds || []).filter(Boolean))];
-    const extraSql = extra.length
-      ? ` OR stats.thread_id IN (${extra.map((id, index) => {
+    if (useCandidateHits) {
+      hitCtes.push(ftsHitsCte(accountSql, params, extraThreadIds));
+      hitNames.push('fts_hits');
+    } else {
+      const extra = [...new Set((extraThreadIds || []).filter(Boolean))];
+      extra.forEach((id, index) => {
         params[`extraThread${index}`] = id;
-        return `@extraThread${index}`;
-      }).join(', ')})`
-      : '';
-    filters.push(`(EXISTS (
+      });
+      const extraSql = extra.length
+        ? ` OR stats.thread_id IN (${extra.map((_, index) => `@extraThread${index}`).join(', ')})`
+        : '';
+      filters.push(`(EXISTS (
       SELECT 1 FROM messages fts_m
       JOIN messages_fts fts ON fts.rowid = fts_m.rowid
       WHERE fts_m.thread_id = stats.thread_id
@@ -333,35 +478,44 @@ export function buildConversationSearch(input = {}) {
         AND ${folderPredicate('fts_m')}
         AND messages_fts MATCH @ftsQuery
     )${extraSql})`);
+    }
   }
 
-  const query = parsed && mailboxQueryIsActive(parsed) ? parsed : null;
-  const fromValues = query?.from?.length ? query.from : [];
   if (query) {
     query.notFrom.forEach((value, index) => {
       const key = `notFrom${index}`;
       bindFromAddress(params, key, value);
-      filters.push(`NOT ${existsInThread('nfrom_m', fromAddressSql('nfrom_m', key, params[`${key}Kind`]))}`);
+      filters.push(`NOT ${existsInThread('nfrom_m', fromAddressSql('nfrom_m', key, params[`${key}Kind`]), useCandidateHits)}`);
     });
-    query.to.forEach((value, index) => {
-      const key = `to${index}`;
-      params[key] = likeContains(value);
-      filters.push(existsInThread('to_m', likeHaystack('to_m', ['to_json', 'cc_json'], `@${key}`)));
-    });
+    if (query.to.length && useCandidateHits) {
+      hitCtes.push(likeHitsCte('to_hits', accountSql, query.to, params, ['to_json', 'cc_json'], 'to'));
+      hitNames.push('to_hits');
+    } else {
+      query.to.forEach((value, index) => {
+        const key = `to${index}`;
+        params[key] = likeContains(value);
+        filters.push(existsInThread('to_m', likeHaystack('to_m', ['to_json', 'cc_json'], `@${key}`), useCandidateHits));
+      });
+    }
     query.notTo.forEach((value, index) => {
       const key = `notTo${index}`;
       params[key] = likeContains(value);
-      filters.push(`NOT ${existsInThread('nto_m', likeHaystack('nto_m', ['to_json', 'cc_json'], `@${key}`))}`);
+      filters.push(`NOT ${existsInThread('nto_m', likeHaystack('nto_m', ['to_json', 'cc_json'], `@${key}`), useCandidateHits)}`);
     });
-    query.subject.forEach((value, index) => {
-      const key = `subject${index}`;
-      params[key] = likeContains(value);
-      filters.push(existsInThread('subj_m', likeHaystack('subj_m', ['subject'], `@${key}`)));
-    });
+    if (query.subject.length && useCandidateHits) {
+      hitCtes.push(likeHitsCte('subject_hits', accountSql, query.subject, params, ['subject'], 'subject'));
+      hitNames.push('subject_hits');
+    } else {
+      query.subject.forEach((value, index) => {
+        const key = `subject${index}`;
+        params[key] = likeContains(value);
+        filters.push(existsInThread('subj_m', likeHaystack('subj_m', ['subject'], `@${key}`), useCandidateHits));
+      });
+    }
     query.notSubject.forEach((value, index) => {
       const key = `notSubject${index}`;
       params[key] = likeContains(value);
-      filters.push(`NOT ${existsInThread('nsubj_m', likeHaystack('nsubj_m', ['subject'], `@${key}`))}`);
+      filters.push(`NOT ${existsInThread('nsubj_m', likeHaystack('nsubj_m', ['subject'], `@${key}`), useCandidateHits)}`);
     });
     if (query.hasAttachment === true) filters.push('stats.has_attachment = 1');
     if (query.hasAttachment === false) filters.push('stats.has_attachment = 0');
@@ -381,18 +535,22 @@ export function buildConversationSearch(input = {}) {
     if (query.isAnalyzed === false) filters.push('stats.has_unanalyzed = 1');
   }
 
-  const emails = [...new Set((personEmails || []).map((email) => String(email || '').trim().toLowerCase()).filter(Boolean))];
   if (emails.length) {
-    const personSql = emails.map((email, index) => {
-      const key = `person${index}`;
-      params[key] = email;
-      return `lower(person_m.from_email) = @${key}
+    if (useCandidateHits) {
+      hitCtes.push(personHitsCte(accountSql, emails, params));
+      hitNames.push('person_hits');
+    } else {
+      const personSql = emails.map((email, index) => {
+        const key = `person${index}`;
+        params[key] = email;
+        return `lower(person_m.from_email) = @${key}
         OR instr(lower(person_m.from_name), @${key}) > 0
         OR instr(lower(person_m.to_json), @${key}) > 0
         OR instr(lower(person_m.cc_json), @${key}) > 0
         OR instr(lower(COALESCE(person_m.reply_to_json, '')), @${key}) > 0`;
-    }).join(' OR ');
-    filters.push(existsInThread('person_m', personSql));
+      }).join(' OR ');
+      filters.push(existsInThread('person_m', personSql, useCandidateHits));
+    }
   }
 
   if (hideQuiet) filters.push("stats.latest_category <> 'ops_quiet'");
@@ -427,22 +585,26 @@ export function buildConversationSearch(input = {}) {
     category ? 'stats.latest_category = @category' : '',
   ].filter(Boolean);
   const pageWhereSql = pageWhere.length ? `WHERE ${pageWhere.join('\n      AND ')}` : '';
-  const fromCte = fromValues.length ? `${fromHitsCte(accountSql, fromValues, params)},\n    ` : '';
-  // CROSS JOIN fixes the loop order: materialize the small indexed sender hit
-  // set first, then seek messages by thread. A normal JOIN let SQLite scan all
-  // account messages and probe from_hits, which was especially costly through
+  if (fromValues.length) {
+    hitCtes.unshift(fromHitsCte(accountSql, fromValues, params));
+    hitNames.unshift('from_hits');
+  }
+  // CROSS JOIN fixes the loop order: materialize the small candidate hit set
+  // first, then seek messages by thread. A normal JOIN let SQLite scan all
+  // account messages and probe the hit set, which was especially costly through
   // SQLCipher and repeated for page/count/category queries.
-  const rankedSource = fromValues.length
-    ? `FROM from_hits from_h
-      CROSS JOIN messages m INDEXED BY idx_messages_thread
-      WHERE m.thread_id = from_h.thread_id
-        AND m.account_id = from_h.account_id
-        AND ${accountSql}
-        AND ${folderPredicate('m')}`
+  if (hitNames.length > 1) {
+    hitCtes.push(`thread_hits AS MATERIALIZED (
+      ${hitNames.map((name) => `SELECT thread_id, account_id FROM ${name}`).join('\n      INTERSECT\n      ')}
+    )`);
+  }
+  const hitsName = hitNames.length > 1 ? 'thread_hits' : (hitNames[0] || null);
+  const rankedSource = hitsName
+    ? rankedSourceFromHits(hitsName, accountSql)
     : `FROM messages m
       WHERE ${accountSql}
         AND ${folderPredicate('m')}`;
-  const cte = `WITH ${fromCte}ranked AS (
+  const statsCtes = (sourceSql) => `ranked AS (
       SELECT
         m.thread_id AS thread_id,
         m.account_id AS account_id,
@@ -459,7 +621,7 @@ export function buildConversationSearch(input = {}) {
           PARTITION BY m.account_id, m.thread_id
           ORDER BY COALESCE(m.sent_at, m.received_at, m.created_at) DESC, m.id DESC
         ) AS rk
-      ${rankedSource}
+      ${sourceSql}
     ),
     stats AS (
       SELECT
@@ -485,22 +647,39 @@ export function buildConversationSearch(input = {}) {
       FROM stats
       ${pageWhereSql}
     )`;
+  const hitCteSql = hitCtes.length ? `${hitCtes.join(',\n    ')},\n    ` : '';
+  const cte = `WITH ${hitCteSql}${statsCtes(rankedSource)}`;
+  const selectPage = (prefix) => `${prefix}
+      SELECT thread_id AS threadId
+      FROM paged
+      ORDER BY latest_at DESC, thread_id DESC
+      LIMIT @limit OFFSET @offset`;
+  const selectCount = (prefix) => `${prefix}
+      SELECT COUNT(*) AS total FROM paged`;
+  const selectCategory = (prefix) => `${prefix}
+      SELECT latest_category AS category, COUNT(*) AS count
+      FROM filtered
+      WHERE latest_category IS NOT NULL AND latest_category <> 'ops_quiet'
+      GROUP BY latest_category`;
+  const hitsSql = hitsName
+    ? `WITH ${hitCtes.join(',\n    ')}
+      SELECT thread_id, account_id FROM ${hitsName}`
+    : null;
+  const fromHitsCteSql = hitsName
+    ? `WITH ${statsCtes(rankedSourceFromHits(SEARCH_HITS_TABLE, accountSql))}`
+    : null;
 
   return {
     params,
     empty: false,
     cheap: false,
-    pageSql: `${cte}
-      SELECT thread_id AS threadId
-      FROM paged
-      ORDER BY latest_at DESC, thread_id DESC
-      LIMIT @limit OFFSET @offset`,
-    countSql: `${cte}
-      SELECT COUNT(*) AS total FROM paged`,
-    categorySql: `${cte}
-      SELECT latest_category AS category, COUNT(*) AS count
-      FROM filtered
-      WHERE latest_category IS NOT NULL AND latest_category <> 'ops_quiet'
-      GROUP BY latest_category`,
+    hitsName,
+    hitsSql,
+    pageSql: selectPage(cte),
+    countSql: selectCount(cte),
+    categorySql: selectCategory(cte),
+    pageSqlFromHits: fromHitsCteSql ? selectPage(fromHitsCteSql) : null,
+    countSqlFromHits: fromHitsCteSql ? selectCount(fromHitsCteSql) : null,
+    categorySqlFromHits: fromHitsCteSql ? selectCategory(fromHitsCteSql) : null,
   };
 }

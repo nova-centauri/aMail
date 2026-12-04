@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { openDatabase, createRepositories } from '../db.js';
+import { buildConversationSearch, executeConversationSearch } from './conversation-search.js';
 
 // worker_threads uses structured clone, which turns a Node Buffer into a
 // Uint8Array. Restore the Buffer before the database layer validates and
@@ -28,7 +29,12 @@ parentPort.on('message', (msg) => {
   try {
     maybeHang();
     if (msg?.type === 'searchConversations') {
-      parentPort.postMessage({ id, ok: true, result: repos.messages.searchConversations(msg.args || {}) });
+      const args = msg.args || {};
+      const built = buildConversationSearch({
+        ...args,
+        nowIso: args.nowIso || new Date().toISOString(),
+      });
+      parentPort.postMessage({ id, ok: true, result: executeConversationSearch(db, built) });
       return;
     }
     if (msg?.type === 'getThread') {

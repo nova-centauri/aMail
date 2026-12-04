@@ -91,7 +91,9 @@ test('analyzed filters require imported source and extra IMAP thread ids bypass 
     extraThreadIds: ['thread-envelope'],
     nowIso: '2026-09-18T00:00:00.000Z',
   });
-  assert.match(withHits.pageSql, /stats.thread_id IN \(@extraThread0\)/);
+  assert.match(withHits.pageSql, /fts_hits AS MATERIALIZED/);
+  assert.match(withHits.pageSql, /@extraThread0/);
+  assert.doesNotMatch(withHits.pageSql, /EXISTS \(/);
   assert.equal(withHits.params.extraThread0, 'thread-envelope');
 
   const restricted = buildConversationSearch({
@@ -149,4 +151,75 @@ test('default inbox listing skips attachment JSON and the full stats window', ()
   });
   assert.equal(legacy.cheap, false);
   assert.match(legacy.pageSql, /json_array_length/);
+});
+
+test('to:, subject:, person and leftover text read candidate threads before stats', () => {
+  const text = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'all',
+    parsed: parseMailboxQuery('valente'),
+    ftsQuery: '"valente"*',
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(text.pageSql, /fts_hits AS MATERIALIZED/);
+  assert.match(text.pageSql, /messages_fts MATCH @ftsQuery/);
+  assert.match(text.hitsSql, /fts_hits/);
+  assert.equal(text.hitsName, 'fts_hits');
+  assert.doesNotMatch(text.pageSql, /EXISTS \(/);
+
+  const to = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'sent',
+    parsed: parseMailboxQuery('to:karl@mitchellgraphics.com'),
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(to.pageSql, /to_hits AS MATERIALIZED/);
+  assert.match(to.pageSql, /INDEXED BY idx_messages_thread/);
+  assert.doesNotMatch(to.pageSql, /EXISTS \(/);
+
+  const subject = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'inbox',
+    parsed: parseMailboxQuery('subject:"Cut Sticks"'),
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(subject.pageSql, /subject_hits AS MATERIALIZED/);
+
+  const person = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'inbox',
+    personEmails: ['ada@example.com'],
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(person.pageSql, /person_hits AS MATERIALIZED/);
+
+  const combined = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'inbox',
+    parsed: parseMailboxQuery('from:ada@example.com to:owner@example.com invoice'),
+    ftsQuery: '"invoice"*',
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(combined.pageSql, /thread_hits AS MATERIALIZED/);
+  assert.match(combined.pageSql, /INTERSECT/);
+
+  const negated = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'inbox',
+    parsed: parseMailboxQuery('-to:spam@example.com'),
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.match(negated.pageSql, /INDEXED BY idx_messages_thread/);
+  assert.match(negated.pageSql, /NOT EXISTS/);
+
+  const fullScan = buildConversationSearch({
+    accountIds: ['account-1'],
+    folder: 'sent',
+    parsed: parseMailboxQuery('to:karl@mitchellgraphics.com'),
+    forceFullScan: true,
+    nowIso: '2026-09-18T00:00:00.000Z',
+  });
+  assert.doesNotMatch(fullScan.pageSql, /to_hits/);
+  assert.match(fullScan.pageSql, /EXISTS \(/);
+  assert.equal(fullScan.hitsSql, null);
 });

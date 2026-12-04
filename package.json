@@ -17,7 +17,8 @@
     "start": "node server/index.js",
     "check": "npm run build && node --check server/index.js",
     "test": "node --test \"server/**/*.test.js\" && vitest run",
-    "bench": "node scripts/inbox-bench.js"
+    "bench": "node scripts/inbox-bench.js",
+    "bench:search": "node scripts/search-hits-bench.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -55,6 +56,7 @@
   },
   "overrides": {
     "body-parser": "2.4.0",
+    "cross-spawn": "7.1.2",
     "fast-uri": "3.1.9",
     "hono": "4.13.13",
     "ip-address": "10.7.4",

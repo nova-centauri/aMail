@@ -15,6 +15,7 @@ const SMART_FILTER_FINGERPRINT_SETTING = 'smartFilterFingerprint';
 import { ftsDocument } from './services/fts.js';
 import {
   buildConversationSearch,
+  executeConversationSearch,
   fromDomainExpression,
   fromLocalPartExpression,
 } from './services/conversation-search.js';
@@ -2188,10 +2189,13 @@ export function createRepositories(db) {
         personEmails = [],
         hideQuiet = false,
         extraThreadIds = [],
+        restrictThreadIds = [],
         limit = 50,
         offset = 0,
         forceLegacy = false,
         forceWindowed = false,
+        forceFullScan = false,
+        nowIso = null,
       } = {}) {
         const built = buildConversationSearch({
           accountIds,
@@ -2203,32 +2207,15 @@ export function createRepositories(db) {
           personEmails,
           hideQuiet,
           extraThreadIds,
+          restrictThreadIds,
           limit,
           offset,
           forceLegacy,
           forceWindowed,
-          nowIso: now(),
+          forceFullScan,
+          nowIso: nowIso || now(),
         });
-        if (built.empty) return { threadIds: [], total: 0, categoryCounts: [] };
-        const pageRows = db.prepare(built.pageSql).all(built.params);
-        const threadIds = pageRows.map((row) => row.threadId);
-        const categoryCounts = db.prepare(built.categorySql).all(built.params);
-        if (built.deriveTotalFromCategories) {
-          const selected = String(built.params.category || '');
-          const total = selected
-            ? Number(categoryCounts.find((row) => row.category === selected)?.count) || 0
-            : categoryCounts.reduce((sum, row) => sum + (Number(row.count) || 0), 0);
-          return { threadIds, total, categoryCounts };
-        }
-        const pageTotal = built.cheap && pageRows.length && pageRows[0].total != null
-          ? Number(pageRows[0].total)
-          : null;
-        const total = pageTotal != null
-          ? pageTotal
-          : (built.cheap && (Number(built.params.offset) || 0) === 0 && !pageRows.length
-            ? 0
-            : (Number(db.prepare(built.countSql).get(built.params)?.total) || 0));
-        return { threadIds, total, categoryCounts };
+        return executeConversationSearch(db, built);
       },
       searchThreadIds({ accountId, folder = 'inbox', mailbox = 'INBOX', ftsQuery, limit = 500 }) {
         if (!ftsQuery) return [];
