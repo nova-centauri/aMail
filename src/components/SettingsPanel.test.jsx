@@ -74,6 +74,13 @@ describe('SettingsPanel Fresh Drafts accounts', () => {
     render(<SettingsPanel {...base} accounts={[account]} onSetDraftAccountHidden={vi.fn()} />);
     expect(screen.queryByRole('heading', { name: 'Fresh Drafts' })).not.toBeInTheDocument();
   });
+
+  it('still lets a lone account be shown again when it was hidden earlier', async () => {
+    const onSetDraftAccountHidden = vi.fn();
+    render(<SettingsPanel {...base} accounts={[account]} hiddenDraftAccounts={['me']} onSetDraftAccountHidden={onSetDraftAccountHidden} />);
+    await userEvent.click(screen.getByRole('checkbox', { name: /sam@rivera\.example/ }));
+    expect(onSetDraftAccountHidden).toHaveBeenCalledWith('me', false);
+  });
 });
 
 describe('SettingsPanel image loading', () => {
