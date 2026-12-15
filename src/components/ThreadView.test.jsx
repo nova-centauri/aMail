@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ThreadView } from './ThreadView.jsx';
@@ -81,6 +81,19 @@ describe('ThreadView', () => {
       expect(screen.queryByRole('button', { name: 'Load images' })).not.toBeInTheDocument();
       rerender(view({ onLoadRemote, autoLoadImages: true }));
       expect(onLoadRemote).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so when a relayed image fails after loading was allowed, and offers another try', async () => {
+      const onLoadRemote = vi.fn();
+      const loaded = { ...blocked, messages: [{ ...blocked.messages[0], remoteContentLoaded: true, bodyHtml: '<p>New stock.</p><img data-remote-content="/api/content/remote?token=t1" data-remote-url="https://cdn.example.test/a.png" data-remote-blocked="image">' }] };
+      const { container } = render(<ThreadView thread={loaded} activeFolder="inbox" onBack={vi.fn()} onAction={vi.fn()} onReply={vi.fn()} onReplyAll={vi.fn()} onForward={vi.fn()} onToggleStar={vi.fn()} allowPrivateImages onLoadRemote={onLoadRemote} />);
+      const image = container.querySelector('.html-email-body img');
+      expect(image).toHaveAttribute('src', '/api/content/remote?token=t1');
+      expect(screen.queryByText('An image could not be loaded')).not.toBeInTheDocument();
+      fireEvent.error(image);
+      expect(await screen.findByText('An image could not be loaded')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onLoadRemote).toHaveBeenCalledWith(loaded.messages[0]);
     });
 
     it('brings the button back when the automatic load fails, without retrying', async () => {
