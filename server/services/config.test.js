@@ -138,3 +138,15 @@ test('draft attachment URLs are off by default and read their allowlist, auth an
   assert.equal(set.draftAttachmentFetchTimeoutMs, 5000);
   assert.equal(loadConfig({ AMAIL_DRAFT_ATTACHMENT_URL_AUTH: '{oops' }).draftAttachmentUrlAuth, null);
 });
+
+test('direct remote images need an explicit opt-in, and the development switch stays off in production', () => {
+  const base = loadConfig({ NODE_ENV: 'production' });
+  assert.equal(base.remoteContentDirect, false);
+  assert.equal(base.allowDirectRemoteContent, false);
+  const devOnly = loadConfig({ NODE_ENV: 'production', AMAIL_ALLOW_DIRECT_REMOTE_CONTENT: 'true' });
+  assert.equal(devOnly.allowDirectRemoteContent, false);
+  const optedIn = loadConfig({ NODE_ENV: 'production', AMAIL_REMOTE_CONTENT_DIRECT: 'true' });
+  assert.equal(optedIn.remoteContentDirect, true);
+  assert.equal(optedIn.allowDirectRemoteContent, true);
+  assert.equal(loadConfig({ NODE_ENV: 'development', AMAIL_ALLOW_DIRECT_REMOTE_CONTENT: 'true' }).remoteContentDirect, false);
+});

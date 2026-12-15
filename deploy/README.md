@@ -164,6 +164,24 @@ remote-content requests fail closed rather than going direct, and after a few
 timeouts aMail cools down the proxy so image fetches return 503 immediately
 instead of waiting on a dead circuit.
 
+### Trading that privacy for images that load
+
+Tor is slow, and many image hosts refuse Tor exits, so pictures in mail often
+fail to appear. An operator who prefers working images can set
+`AMAIL_REMOTE_CONTENT_DIRECT=true` in `.env` and recreate the `amail`
+container. aMail then fetches remote images from the server's own address and
+does not use `tor-proxy` for them, even when it is running. What changes:
+
+- The image host sees the **server's** IP address and the time of the request,
+  so a sender can tell a message was opened. The browser still never contacts
+  the image host; the Content-Security-Policy keeps `img-src` to this origin.
+- Known tracking pixels stay blocked, private and loopback addresses are still
+  refused, and the size, type, redirect and timeout limits are unchanged.
+
+It is off by default and nothing turns it on implicitly. In the UI,
+Settings → Privacy → "Load images automatically" loads images when a message
+opens instead of after a click; it works with either fetch path.
+
 The compose healthcheck requires Tor `PROGRESS=100`. That is a real readiness
 signal, not a false negative: `CookieAuthentication 0` still needs
 `AUTHENTICATE ""` on the control port. An unhealthy relay does not take aMail

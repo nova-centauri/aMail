@@ -187,10 +187,14 @@ export function loadConfig(env = process.env) {
     // REMOTE_CONTENT_PROXY_URL is deliberately not read from the conventional
     // HTTP_PROXY variables: only privacy image requests should use Tor/Privoxy.
     remoteContentProxyUrl: env.REMOTE_CONTENT_PROXY_URL || readEnv(env, 'REMOTE_CONTENT_PROXY_URL') || null,
-    // Direct fetches reveal the server IP. They are intentionally available only
-    // as an explicit non-production development escape hatch.
-    allowDirectRemoteContent: (env.NODE_ENV || 'development') !== 'production'
-      && boolean(readEnv(env, 'ALLOW_DIRECT_REMOTE_CONTENT')),
+    // Direct fetches reveal the server IP (never the browser's) to whoever
+    // hosts an image, and Tor is skipped even when a proxy is configured. Off
+    // unless the operator asks for it by name: REMOTE_CONTENT_DIRECT is the
+    // production opt-in for installs where images through Tor are too slow or
+    // blocked; ALLOW_DIRECT_REMOTE_CONTENT stays a development-only switch.
+    remoteContentDirect: boolean(readEnv(env, 'REMOTE_CONTENT_DIRECT')),
+    allowDirectRemoteContent: boolean(readEnv(env, 'REMOTE_CONTENT_DIRECT'))
+      || ((env.NODE_ENV || 'development') !== 'production' && boolean(readEnv(env, 'ALLOW_DIRECT_REMOTE_CONTENT'))),
     // Attach-by-URL for drafts (save_draft `url` attachments). Off until the
     // operator lists hosts; https only, public addresses only. See
     // docs/drafts.md, "Attaching files by URL".

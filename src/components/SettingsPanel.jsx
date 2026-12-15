@@ -151,8 +151,20 @@ export function SettingsPanel({
                 writeUiPrefs({ privateImages: value });
                 return next;
               })}
-              label="Offer private image loading"
-              hint="Show a per-message option to load non-tracking images through the aMail relay."
+              label="Offer image loading"
+              hint="Show a per-message option to load non-tracking images through the aMail server."
+            />
+            <Toggle
+              checked={Boolean(privacy.privateImages && privacy.autoLoadImages)}
+              onChange={(value) => setPrivacy((current) => {
+                const next = { ...current, autoLoadImages: value, ...(value ? { privateImages: true } : {}) };
+                writeUiPrefs({ autoLoadImages: value, ...(value ? { privateImages: true } : {}) });
+                return next;
+              })}
+              label="Load images automatically"
+              hint={serverInfo?.remoteContentDirect
+                ? 'Images load as soon as a message opens. This server fetches them from its own address, so a sender can tell the message was opened and see the server\'s IP, never this browser\'s.'
+                : 'Images load as soon as a message opens, through the privacy relay. A sender can tell the message was opened but not where from.'}
             />
           </section>
           <section className="settings-section signature-section">

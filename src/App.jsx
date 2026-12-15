@@ -80,7 +80,7 @@ export default function App() {
   const [readerOpen, setReaderOpen] = useState(false);
   if (selectedThread) readerThreadRef.current = selectedThread;
   const [notice, setNotice] = useState('');
-  const [privacy, setPrivacy] = useState({ privateImages: initialPrefs.privateImages !== false });
+  const [privacy, setPrivacy] = useState({ privateImages: initialPrefs.privateImages !== false, autoLoadImages: initialPrefs.autoLoadImages === true });
   const [density, setDensity] = useState(['Default', 'Comfortable', 'Compact'].includes(initialPrefs.density) ? initialPrefs.density : 'Default');
   const [accessToken, setAccessToken] = useState(() => getAccessToken());
   const [accessOpen, setAccessOpen] = useState(false);
@@ -984,7 +984,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeys);
   }, [composePresence.mounted, editingAccount, shortcutsOpen, cursorThread, selectedThread, visibleThreads, selectedIds, authRequired]);
 
-  const loadRemoteContent = async (message) => {
+  const loadRemoteContent = async (message, { silent = false } = {}) => {
     try {
       const response = !isDemo ? await api(`/messages/${encodeURIComponent(message.id)}/remote-content`, { method: 'POST' }) : null;
       const hydrated = response?.message || response;
@@ -994,9 +994,11 @@ export default function App() {
       setThreads((current) => current.map(update));
       // The thread may have been closed while the images loaded.
       setSelectedThread((current) => (current ? update(current) : current));
-      setNotice('Remote content loaded through the privacy relay.');
+      if (!silent) setNotice('Images loaded through the aMail server.');
+      return true;
     } catch {
-      setNotice('Remote content could not be loaded privately.');
+      if (!silent) setNotice('The images could not be loaded.');
+      return false;
     }
   };
 
@@ -1403,7 +1405,7 @@ export default function App() {
             deepSearch={deepSearch}
             onCancelDeepSearch={cancelDeepSearch}
           />
-          {readerThread ? <ThreadView key={readerThread.id} thread={readerThread} activeFolder={activeFolder} onBack={() => setSelectedThread(null)} onAction={applyAction} onLoadRemote={loadRemoteContent} onReply={openReplyComposer} onReplyAll={(thread, message) => openReplyComposer(thread, message, { replyAll: true })} onForward={openForwardComposer} onToggleStar={toggleStar} onNotice={setNotice} allowPrivateImages={privacy.privateImages} /> : null}
+          {readerThread ? <ThreadView key={readerThread.id} thread={readerThread} activeFolder={activeFolder} onBack={() => setSelectedThread(null)} onAction={applyAction} onLoadRemote={loadRemoteContent} onReply={openReplyComposer} onReplyAll={(thread, message) => openReplyComposer(thread, message, { replyAll: true })} onForward={openForwardComposer} onToggleStar={toggleStar} onNotice={setNotice} allowPrivateImages={privacy.privateImages} autoLoadImages={privacy.privateImages && privacy.autoLoadImages} /> : null}
         </div>
       </main>
       {composePresence.mounted && <ComposeModal key={composeWindowKey(composeSession)} closing={composePresence.closing} account={composeAccount} accounts={identityAccounts} contacts={composeContacts} isDemo={isDemo} initialReply={composeContext} onClose={closeCompose} onSent={sendMessage} onDraftSaved={draftSaved} onDraftRemoved={draftRemoved} />}

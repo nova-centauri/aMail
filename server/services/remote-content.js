@@ -242,7 +242,9 @@ export function createRemoteContentService({ config, repos, logger }) {
   let proxyFailures = 0;
   let proxyCoolingUntil = 0;
   let proxyAgent = null;
-  if (config.remoteContentProxyUrl) {
+  if (config.remoteContentDirect) {
+    logger.warn('REMOTE_CONTENT_DIRECT is on: remote images are fetched from this server\'s own address, not through the privacy proxy');
+  } else if (config.remoteContentProxyUrl) {
     let proxy;
     try {
       proxy = new URL(config.remoteContentProxyUrl);
