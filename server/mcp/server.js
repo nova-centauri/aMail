@@ -467,7 +467,7 @@ export function createAmailMcpServer({ config, repos, mailService, assertProbeAl
     uploadId: z.string().optional().describe('uploadId from create_upload_link, once the file has been uploaded on that page. Best for a file on your own disk when you cannot reach aMail with curl'),
     index: z.number().int().nonnegative().optional(),
     size: z.number().nonnegative().optional(),
-    contentId: z.string().optional(),
+    contentId: z.string().optional().describe('Set this to show the file as a picture inside the body: put <img src="cid:THE-ID"> in htmlBody. Sent as an inline part'),
   });
 
   server.registerTool('save_draft', {
@@ -484,7 +484,7 @@ export function createAmailMcpServer({ config, repos, mailService, assertProbeAl
       bcc: z.array(recipientSchema).optional(),
       subject: z.string().optional(),
       textBody: z.string().optional(),
-      htmlBody: z.string().optional(),
+      htmlBody: z.string().optional().describe('HTML body. Pictures: <img src="cid:ID"> for a file in attachments with that contentId, an https URL, or a data:image URL (stored and sent as an inline part)'),
       attachments: z.array(draftAttachmentSchema).optional().describe('The complete file list: up to 8 files, 15 MiB combined. Omit to keep the draft\'s files, [] to remove them all. Files already on the draft are kept by listing their filename without content'),
       addAttachments: z.array(draftAttachmentSchema).optional().describe('Files to add on top of the draft\'s current files (each needs uploadId, url or content). Existing files, body and recipients are kept'),
     },
@@ -565,7 +565,7 @@ export function createAmailMcpServer({ config, repos, mailService, assertProbeAl
       bcc: z.array(recipientSchema).optional().describe('Bcc recipients'),
       subject: z.string().optional(),
       textBody: z.string().optional(),
-      htmlBody: z.string().optional(),
+      htmlBody: z.string().optional().describe('HTML body. Pictures: <img src="cid:ID"> for a file in attachments with that contentId, an https URL, or a data:image URL (stored and sent as an inline part)'),
       replyToMessageId: z.string().optional().describe('RFC Message-ID being replied to'),
       inReplyTo: z.string().optional(),
       includeSignature: z.boolean().optional(),

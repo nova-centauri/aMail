@@ -81,3 +81,12 @@ test('sanitizeComposeHtml strips scripts from outbound message bodies', () => {
   assert.doesNotMatch(html, /<script/i);
   assert.doesNotMatch(html, /javascript:/i);
 });
+
+test('a message body may show its own inline parts by cid:, a signature may not', async () => {
+  const { sanitizeComposeHtml, sanitizeSignatureHtml } = await import('./signature.js');
+  const html = '<p>Proof</p><img src="cid:proof@inline.amail" alt="Proof"><img src="javascript:alert(1)">';
+  assert.match(sanitizeComposeHtml(html), /<img src="cid:proof@inline\.amail" alt="Proof" \/>/);
+  assert.doesNotMatch(sanitizeComposeHtml(html), /javascript/);
+  assert.doesNotMatch(sanitizeSignatureHtml(html), /cid:/);
+  assert.equal(sanitizeComposeHtml('<img src="/api/content/remote?token=abc" alt="x">'), '<img alt="x" />');
+});

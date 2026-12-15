@@ -27,7 +27,6 @@ import { formatMessageDate, getArray, normalizeAccount, normalizeMessage, normal
 import { collectKnownPeople } from './mail/people.js';
 import { PANEL_EASE_MS, prefersReducedMotion, usePresence } from './mail/presence.js';
 import { mergeOpenThread, nextThreadAfterRemoval, reconcileSelectedThread, sameOpenThread } from './mail/selection.js';
-import { sanitizeSignatureHtml } from './mail/signature.js';
 import {
   mailboxQueryKey,
   mailboxReloadNeedsAccounts,
@@ -180,6 +179,23 @@ export default function App() {
     setComposeOpen(false);
   };
 
+  // Relay addresses for a message's remote pictures last a few minutes. When
+  // pictures load automatically, ask for fresh ones so a reply to mail opened a
+  // while ago still shows them. The composer takes the update only until the
+  // first keystroke.
+  const refreshQuotedImages = (message, quote) => {
+    if (isDemo || !privacy.privateImages || !privacy.autoLoadImages) return;
+    if (!/data-remote-url/i.test(message.bodyHtml || '')) return;
+    const session = composeSessionRef.current;
+    void api(`/messages/${encodeURIComponent(message.id)}/remote-content`, { method: 'POST' })
+      .then((data) => {
+        const fresh = data?.htmlBody || data?.message?.htmlBody;
+        if (!fresh || composeSessionRef.current !== session) return;
+        setComposeContext((current) => (current ? { ...current, htmlBody: quote(fresh) } : current));
+      })
+      .catch(() => undefined);
+  };
+
   const openReplyComposer = (thread, message, { replyAll = false } = {}) => {
     const subject = /^re:/i.test(thread.subject || '') ? thread.subject : `Re: ${thread.subject || '(no subject)'}`;
     const sender = message.from?.name || message.from?.email || 'the sender';
@@ -204,6 +220,11 @@ export default function App() {
     const recipients = uniqueRecipients(toCandidates);
     const ccRecipients = uniqueRecipients(originalCc);
     if (!recipients.length && primaryRecipients[0]) recipients.push(normalizePerson(primaryRecipients[0]));
+    // The quoted HTML goes in as the reader holds it (already cleaned by the
+    // server); the composer sanitizes it and works out how to show its pictures.
+    const quote = (html) => ((original || html)
+      ? quotedComposeHtml({ date: formatMessageDate(message.timestamp), sender, html: html || '', text: original })
+      : '');
     beginCompose({
       mode: replyAll ? 'reply-all' : 'reply',
       accountId: message.accountId || thread.accountId || null,
@@ -211,38 +232,34 @@ export default function App() {
       cc: formatRecipients(ccRecipients),
       subject,
       body: original ? `\n\nOn ${formatMessageDate(message.timestamp)}, ${sender} wrote:\n${original}` : '',
-      htmlBody: (original || message.bodyHtml)
-        ? quotedComposeHtml({
-          date: formatMessageDate(message.timestamp),
-          sender,
-          html: message.bodyHtml ? sanitizeSignatureHtml(message.bodyHtml) : '',
-          text: original,
-        })
-        : '',
+      htmlBody: quote(message.bodyHtml),
       threadId: thread.threadId || thread.id,
       replyToMessageId: message.rfcMessageId || undefined,
     });
+    refreshQuotedImages(message, quote);
   };
 
   const openForwardComposer = (thread, message) => {
     const subject = /^fwd:/i.test(thread.subject || '') ? thread.subject : `Fwd: ${thread.subject || '(no subject)'}`;
     const sender = message.from?.name || message.from?.email || 'Unknown sender';
     const original = String(message.body || '').trim();
+    const quote = (html) => quotedComposeHtml({
+      date: formatMessageDate(message.timestamp),
+      sender,
+      subject: thread.subject,
+      html: html || '',
+      text: original,
+      mode: 'forward',
+    });
     beginCompose({
       mode: 'forward',
       accountId: message.accountId || thread.accountId || null,
       to: '',
       subject,
       body: `\n\n---------- Forwarded message ----------\nFrom: ${sender}\nDate: ${formatMessageDate(message.timestamp)}\nSubject: ${thread.subject || '(no subject)'}\n\n${original}`,
-      htmlBody: quotedComposeHtml({
-        date: formatMessageDate(message.timestamp),
-        sender,
-        subject: thread.subject,
-        html: message.bodyHtml ? sanitizeSignatureHtml(message.bodyHtml) : '',
-        text: original,
-        mode: 'forward',
-      }),
+      htmlBody: quote(message.bodyHtml),
     });
+    refreshQuotedImages(message, quote);
   };
 
   const beginDeepSearch = useCallback(async ({ query: rawQuery, requestId, folder, accountId }) => {
@@ -769,6 +786,7 @@ export default function App() {
           body: draft.textBody || current.body,
           htmlBody: draft.htmlBody || current.htmlBody || current.body,
           attachments: draft.attachments?.length ? draft.attachments : current.attachments,
+          remoteImages: draft.remoteImages || current.remoteImages,
         };
       });
     };
@@ -1408,7 +1426,7 @@ export default function App() {
           {readerThread ? <ThreadView key={readerThread.id} thread={readerThread} activeFolder={activeFolder} onBack={() => setSelectedThread(null)} onAction={applyAction} onLoadRemote={loadRemoteContent} onReply={openReplyComposer} onReplyAll={(thread, message) => openReplyComposer(thread, message, { replyAll: true })} onForward={openForwardComposer} onToggleStar={toggleStar} onNotice={setNotice} allowPrivateImages={privacy.privateImages} autoLoadImages={privacy.privateImages && privacy.autoLoadImages} /> : null}
         </div>
       </main>
-      {composePresence.mounted && <ComposeModal key={composeWindowKey(composeSession)} closing={composePresence.closing} account={composeAccount} accounts={identityAccounts} contacts={composeContacts} isDemo={isDemo} initialReply={composeContext} onClose={closeCompose} onSent={sendMessage} onDraftSaved={draftSaved} onDraftRemoved={draftRemoved} />}
+      {composePresence.mounted && <ComposeModal key={composeWindowKey(composeSession)} closing={composePresence.closing} account={composeAccount} accounts={identityAccounts} contacts={composeContacts} isDemo={isDemo} initialReply={composeContext} loadRemoteImages={privacy.privateImages && privacy.autoLoadImages} onClose={closeCompose} onSent={sendMessage} onDraftSaved={draftSaved} onDraftRemoved={draftRemoved} />}
       <SettingsPanel
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

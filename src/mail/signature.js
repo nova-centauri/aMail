@@ -78,8 +78,13 @@ function isSafeHref(value) {
   }
 }
 
-function isSafeImageSrc(value) {
+const COMPOSE_LOCAL_IMAGE = /^(?:blob:|cid:[^\s"'<>]+$|\/api\/content\/(?:attachment|remote)\?token=[\w.~%-]+$)/i;
+
+function isSafeImageSrc(value, { compose = false } = {}) {
   const src = String(value || '').trim();
+  // The message editor also shows pictures that belong to the message (blob:,
+  // cid:) and ones relayed by aMail; compose-images.js maps them for sending.
+  if (compose && (COMPOSE_LOCAL_IMAGE.test(src) || DATA_IMAGE.test(src))) return true;
   if (DATA_IMAGE.test(src) && src.length <= 180_000) return true;
   try {
     const parsed = new URL(src);
@@ -89,10 +94,16 @@ function isSafeImageSrc(value) {
   }
 }
 
-function cleanAttributes(element) {
+const COMPOSE_IMAGE_DATA = new Set(['data-cid', 'data-remote-src']);
+
+function cleanAttributes(element, options = {}) {
   [...element.attributes].forEach((attribute) => {
     const name = attribute.name.toLowerCase();
     const value = attribute.value;
+    if (options.compose && element.tagName === 'IMG' && COMPOSE_IMAGE_DATA.has(name)) {
+      if (!value || /["'<>\s]/.test(value)) element.removeAttribute(attribute.name);
+      return;
+    }
     if (name.startsWith('on') || name === 'srcset' || name === 'poster' || name === 'background' || name.startsWith('data-')) {
       element.removeAttribute(attribute.name);
       return;
@@ -113,7 +124,7 @@ function cleanAttributes(element) {
       return;
     }
     if (element.tagName === 'IMG' && name === 'src') {
-      if (!isSafeImageSrc(value)) element.removeAttribute('src');
+      if (!isSafeImageSrc(value, options)) element.removeAttribute('src');
       return;
     }
     if (['width', 'height', 'border', 'cellpadding', 'cellspacing', 'colspan', 'rowspan', 'size'].includes(name)) {
@@ -130,7 +141,7 @@ function cleanAttributes(element) {
   });
 }
 
-function cleanNode(node) {
+function cleanNode(node, options = {}) {
   if (node.nodeType === Node.COMMENT_NODE) {
     node.remove();
     return;
@@ -144,20 +155,20 @@ function cleanNode(node) {
     node.remove();
     return;
   }
-  [...node.childNodes].forEach((child) => cleanNode(child));
+  [...node.childNodes].forEach((child) => cleanNode(child, options));
   if (!ALLOWED_TAGS.has(node.tagName)) {
     node.replaceWith(...node.childNodes);
     return;
   }
-  cleanAttributes(node);
+  cleanAttributes(node, options);
 }
 
-export function sanitizeSignatureHtml(value) {
+export function sanitizeSignatureHtml(value, options = {}) {
   if (!value || typeof DOMParser === 'undefined') return '';
   const documentNode = new DOMParser().parseFromString(String(value), 'text/html');
   const body = documentNode.body;
   if (!body) return '';
-  [...body.childNodes].forEach((child) => cleanNode(child));
+  [...body.childNodes].forEach((child) => cleanNode(child, options));
   return body.innerHTML.trim();
 }
 
@@ -168,8 +179,8 @@ export function storedSignatureToEditorHtml(value) {
   return escapeSignatureText(raw).replace(/\r?\n/g, '<br>');
 }
 
-export function editorHtmlToStored(html) {
-  const cleaned = sanitizeSignatureHtml(html);
+export function editorHtmlToStored(html, options = {}) {
+  const cleaned = sanitizeSignatureHtml(html, options);
   const textish = cleaned.replace(/<\/?(?:div|p|span|br)\b[^>]*>|&nbsp;|\s/gi, '');
   if (!textish) return '';
   return cleaned;
@@ -229,6 +240,10 @@ export function htmlToPlainText(value) {
     .trim();
 }
 
+/** Message-editor HTML: like a signature, plus the image addresses compose-images.js manages. */
 export function storedComposeToEditorHtml(value) {
-  return storedSignatureToEditorHtml(value);
+  const raw = String(value || '');
+  if (!raw.trim()) return '';
+  if (looksLikeHtml(raw)) return sanitizeSignatureHtml(extractHtmlDocumentBody(raw), { compose: true });
+  return escapeSignatureText(raw).replace(/\r?\n/g, '<br>');
 }

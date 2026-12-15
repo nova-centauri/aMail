@@ -102,10 +102,28 @@ export function sanitizeSignatureHtml(value) {
   return sanitizeHtml(String(value || ''), sanitizerOptions).trim();
 }
 
+// A message body may point an image at one of its own inline parts (cid:).
+// A signature may not: it is stored once and has no parts of its own.
+const composeSanitizerOptions = {
+  ...sanitizerOptions,
+  allowedSchemesByTag: { ...sanitizerOptions.allowedSchemesByTag, img: ['http', 'https', 'data', 'cid'] },
+  // sanitize-html lets relative URLs through. An image address that only
+  // means something inside aMail (a preview or relay path) must not be mailed.
+  transformTags: {
+    img(tagName, attribs) {
+      if (attribs.src !== undefined && !/^(?:https?:|cid:|data:)/i.test(String(attribs.src).trim())) {
+        const { src: _src, ...rest } = attribs;
+        return { tagName, attribs: rest };
+      }
+      return { tagName, attribs };
+    },
+  },
+};
+
 export function sanitizeComposeHtml(value) {
   const raw = String(value || '').trim();
   if (!raw) return '';
-  return sanitizeSignatureHtml(extractHtmlDocumentBody(raw));
+  return sanitizeHtml(extractHtmlDocumentBody(raw), composeSanitizerOptions).trim();
 }
 
 export function signatureToPlainText(value) {

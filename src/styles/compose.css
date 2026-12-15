@@ -110,6 +110,12 @@
 .signature-editor-visual[contenteditable="true"] { cursor: text; }
 .signature-editor-visual:empty::before { content: attr(data-placeholder); color: #8a93a2; }
 .signature-editor-visual img { max-width: 100%; height: auto; }
+/* A picture the editor knows about but has not loaded (remote images are off,
+   or an inline file is unavailable). It is still sent with the message. */
+.signature-editor-visual img:not([src]) {
+  display: inline-block; min-width: 120px; min-height: 28px; padding: 6px 10px; vertical-align: middle;
+  border: 1px dashed #c3c8d2; border-radius: 6px; color: #6b7280; background: #f6f7f9; font-size: 12px;
+}
 .signature-editor-source { min-height: 148px; color: var(--ink); background: var(--bg-1); font-family: var(--font-mono); font-size: 12px; }
 .signature-editor-visual:focus, .signature-editor-source:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .signature-editor-link { display: flex; gap: 8px; }

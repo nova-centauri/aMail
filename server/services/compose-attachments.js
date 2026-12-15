@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { load as loadHtml } from 'cheerio';
 import { ValidationError } from '../errors.js';
 
 // Gmail refuses a message over 25 MB, counted after base64 (about 4/3 of the
@@ -5,6 +7,9 @@ import { ValidationError } from '../errors.js';
 // room for the body and headers.
 export const MAX_COMPOSE_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_COMPOSE_ATTACHMENT_COUNT = 8;
+// Pictures shown inside the message body. They travel as inline parts and are
+// counted apart from the files a person attaches, but share the byte budget.
+export const MAX_COMPOSE_INLINE_IMAGE_COUNT = 24;
 export const MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES = 15 * 1024 * 1024;
 export const COMPOSE_ATTACHMENT_LIMIT_LABEL = '15 MB';
 
@@ -39,20 +44,32 @@ function decodeBase64Content(value) {
   }
 }
 
+const CONTENT_ID = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+(?:@[A-Za-z0-9.-]+)?$/;
+
+/** A Content-ID without its angle brackets, or null when it is not safe to put in a header or a cid: URL. */
+export function safeContentId(value) {
+  const id = String(value ?? '').trim().replace(/^<|>$/g, '');
+  return id && id.length <= 200 && CONTENT_ID.test(id) ? id : null;
+}
+
 export function publicAttachmentMeta(attachment, index = 0) {
   return {
     index: Number.isInteger(attachment?.index) ? attachment.index : index,
     filename: asciiFilename(attachment?.filename || attachment?.name),
     contentType: safeAttachmentType(attachment?.contentType || attachment?.type),
     size: Number(attachment?.size) || 0,
-    contentId: attachment?.contentId || attachment?.cid || null,
+    contentId: safeContentId(attachment?.contentId || attachment?.cid),
   };
 }
 
 function assertAttachmentList(raw) {
   if (!Array.isArray(raw)) throw new ValidationError('Attachments must be an array.');
-  if (raw.length > MAX_COMPOSE_ATTACHMENT_COUNT) {
+  const inline = raw.filter((item) => safeContentId(item?.contentId || item?.cid)).length;
+  if (raw.length - inline > MAX_COMPOSE_ATTACHMENT_COUNT) {
     throw new ValidationError(`Attach at most ${MAX_COMPOSE_ATTACHMENT_COUNT} files.`);
+  }
+  if (inline > MAX_COMPOSE_INLINE_IMAGE_COUNT) {
+    throw new ValidationError(`A message can hold at most ${MAX_COMPOSE_INLINE_IMAGE_COUNT} inline images.`);
   }
 }
 
@@ -63,7 +80,8 @@ function contentBuffer(item) {
 function attachmentRecord({ index, filename, contentType, size, content, contentId }) {
   const record = { index, filename, contentType, size };
   if (content) record.content = content;
-  if (contentId) record.contentId = contentId;
+  const cid = safeContentId(contentId);
+  if (cid) record.contentId = cid;
   return record;
 }
 
@@ -168,13 +186,82 @@ export function mergeDraftAttachments(incoming, existing = []) {
   });
 }
 
-export function mailerAttachments(attachments = []) {
-  return attachments.map((attachment) => ({
-    filename: attachment.filename,
-    contentType: attachment.contentType,
-    content: Buffer.from(attachment.content, 'base64'),
-    contentDisposition: 'attachment',
-  }));
+/** Content-IDs that an HTML body shows through `<img src="cid:…">`, lower-cased. */
+export function referencedContentIds(html) {
+  const found = new Set();
+  const source = String(html || '');
+  if (!/cid:/i.test(source)) return found;
+  loadHtml(source, null, false)('img[src]').each((_, image) => {
+    const match = String(image.attribs?.src || '').trim().match(/^cid:(.+)$/i);
+    const cid = match ? safeContentId(match[1]) : null;
+    if (cid) found.add(cid.toLowerCase());
+  });
+  return found;
+}
+
+/**
+ * Nodemailer attachment list. A file whose Content-ID the body shows becomes
+ * an inline part (multipart/related), which is what makes the picture appear
+ * in the text for the recipient; every other file is a plain attachment.
+ */
+export function mailerAttachments(attachments = [], { html = '' } = {}) {
+  const shown = referencedContentIds(html);
+  return attachments.map((attachment) => {
+    const cid = safeContentId(attachment.contentId);
+    const inline = Boolean(cid && shown.has(cid.toLowerCase()));
+    return {
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      content: Buffer.from(attachment.content, 'base64'),
+      contentDisposition: inline ? 'inline' : 'attachment',
+      ...(inline ? { cid } : {}),
+    };
+  });
+}
+
+const DATA_IMAGE = /^data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=\s]+)$/i;
+const IMAGE_EXTENSION = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+
+/**
+ * Move `data:` images out of an HTML body into inline attachments and point
+ * the `<img>` at them by Content-ID. Gmail and several other clients do not
+ * display `data:` images in received mail, so a pasted screenshot or a logo
+ * embedded in a signature would otherwise arrive as a broken picture. The same
+ * bytes used twice become one part. Images that already use cid:, http(s) or
+ * anything else are left alone. Pure: returns new values.
+ */
+export function inlineDataImages(html, attachments = []) {
+  const source = String(html || '');
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!/src\s*=\s*["']?\s*data:image\//i.test(source)) return { html: source, attachments: list, added: 0 };
+  const $ = loadHtml(source, null, false);
+  const byDigest = new Map();
+  const added = [];
+  $('img[src]').each((_, image) => {
+    const match = String(image.attribs.src || '').trim().match(DATA_IMAGE);
+    if (!match) return;
+    const contentType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (!buffer.length) return;
+    const digest = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+    let cid = byDigest.get(digest);
+    if (!cid) {
+      cid = `${digest}@inline.amail`;
+      byDigest.set(digest, cid);
+      if (!list.some((item) => safeContentId(item?.contentId || item?.cid) === cid)) {
+        added.push({
+          filename: `image-${list.length + added.length + 1}.${IMAGE_EXTENSION[contentType]}`,
+          contentType,
+          size: buffer.length,
+          content: buffer.toString('base64'),
+          contentId: cid,
+        });
+      }
+    }
+    image.attribs.src = `cid:${cid}`;
+  });
+  if (!byDigest.size) return { html: source, attachments: list, added: 0 };
+  return { html: $.root().html() || '', attachments: [...list, ...added], added: added.length };
 }
 
 export function storedAttachmentRecords(attachments = []) {
@@ -184,6 +271,7 @@ export function storedAttachmentRecords(attachments = []) {
     contentType: attachment.contentType,
     size: attachment.size,
     content: attachment.content,
+    ...(safeContentId(attachment.contentId) ? { contentId: safeContentId(attachment.contentId) } : {}),
   }));
 }
 

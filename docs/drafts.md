@@ -285,6 +285,53 @@ while an address is being typed (or on Arrow Down), never just because the
 field has focus. The caret starts in the recipients when there are none and in
 the message otherwise. Escape saves the draft and closes.
 
+## Pictures in the body (December 2026)
+
+A picture inside a message is a file of that message which the HTML points at
+by Content-ID. That is the one form every mail client shows, so it is the form
+aMail saves and sends.
+
+**Wire format** (REST `POST/PATCH /api/drafts`, `POST /api/messages`, MCP
+`save_draft` / `send_message`):
+
+- `htmlBody` names a picture as `<img src="cid:ID">`, and `attachments` holds a
+  file with `contentId: "ID"`. The file is sent as an inline part
+  (`multipart/related`, `Content-Disposition: inline`); files the body does not
+  show stay ordinary attachments.
+- A `data:image/(png|jpeg|gif|webp);base64,…` picture in `htmlBody` is accepted
+  and converted: the server moves the bytes into an inline file and rewrites
+  the `<img>` to `cid:`. Gmail and others do not display `data:` images in
+  received mail, so nothing is sent that way. This also covers a logo embedded
+  in an account signature.
+- An `https://` picture is left as it is and fetched by the recipient's client.
+- Limits: at most 24 inline pictures, counted apart from the 8 attached files;
+  all files together stay under 15 MB. The 1,000,000-character limit on
+  `htmlBody` is measured after `data:` pictures are moved out.
+
+**Reading a draft back.** `draft.htmlBody` keeps `cid:` and `https://` sources.
+`GET /api/drafts/:id` adds what a UI needs to display them, none of which is
+sent back on save:
+
+- `attachments[].displayUrl`: a short-lived same-origin URL for a file whose
+  bytes are only on the mail server (a draft written in another client).
+- `remoteImages`: `{ "<https url>": "/api/content/remote?token=…" }`, the
+  relay path for each remote picture in the body.
+
+A draft written by another client used to lose its pictures the first time it
+was saved here, because only the display copy (images made inert) was kept.
+The editable body is now rebuilt from that copy with its `cid:` and `https://`
+sources restored, and the inline files are fetched from the server copy.
+
+**In the composer.** Paste, drop or choose a picture and it appears at the
+caret and becomes an inline file. Pictures wider than 640 px are shown at 640
+(the file is sent whole). Deleting a picture from the text removes its file.
+Replying or forwarding copies the quoted mail's inline pictures into the new
+message; known tracking pixels in quoted mail are dropped. Remote pictures are
+displayed through the relay when Settings → Privacy → "Load images
+automatically" is on; when it is off they show as placeholders and are still
+sent. The page's Content-Security-Policy is unchanged (`img-src 'self' data:
+blob:`): the browser never contacts a remote image host.
+
 ## Provider notes
 
 - **Gmail**: `[Gmail]/Drafts` carries `\Drafts`. An APPENDed message there is a
