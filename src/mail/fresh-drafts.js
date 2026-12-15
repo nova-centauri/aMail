@@ -43,6 +43,24 @@ export function draftSavedLabel(draft) {
   return formatListDate(draft?.updatedAt || draft?.createdAt || draft?.timestamp);
 }
 
+const SNIPPET_LENGTH = 180;
+
+/** A few lines of the body, so a draft can be recognised without opening it. */
+export function draftSnippetLabel(draft) {
+  const text = String(draft?.textBody || '').trim()
+    || String(draft?.htmlBody || '').replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ');
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > SNIPPET_LENGTH ? `${flat.slice(0, SNIPPET_LENGTH - 1).trimEnd()}…` : flat;
+}
+
+/** Account ids whose drafts stay out of Fresh Drafts (they remain in the Drafts folder). */
+export const FRESH_DRAFTS_HIDDEN_ACCOUNTS_SETTING = 'freshDrafts.hiddenAccountIds';
+
+export function normalizeHiddenDraftAccounts(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((id) => String(id || '').trim()).filter(Boolean))];
+}
+
 export function isFreshDraft(draft, dismissedAtById = {}) {
   const id = String(draft?.id || draft?.draftId || '');
   if (!id) return false;
@@ -54,8 +72,10 @@ export function isFreshDraft(draft, dismissedAtById = {}) {
   return updated > dismissed;
 }
 
-export function visibleFreshDrafts(drafts, dismissedAtById = {}, { limit = FRESH_DRAFTS_LIMIT } = {}) {
+export function visibleFreshDrafts(drafts, dismissedAtById = {}, { limit = FRESH_DRAFTS_LIMIT, hiddenAccountIds = [] } = {}) {
+  const hidden = new Set(normalizeHiddenDraftAccounts(hiddenAccountIds));
   return (Array.isArray(drafts) ? drafts : [])
+    .filter((draft) => !hidden.has(String(draft?.accountId || '')))
     .filter((draft) => isFreshDraft(draft, dismissedAtById))
     .sort((left, right) => String(right.updatedAt || right.timestamp || '').localeCompare(String(left.updatedAt || left.timestamp || '')))
     .slice(0, Math.max(0, limit));

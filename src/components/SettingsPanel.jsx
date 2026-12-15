@@ -15,6 +15,8 @@ export function SettingsPanel({
   setActiveAccount,
   privacy,
   setPrivacy,
+  hiddenDraftAccounts = [],
+  onSetDraftAccountHidden,
   density,
   setDensity,
   onAddAccount,
@@ -116,6 +118,25 @@ export function SettingsPanel({
             {serverInfo?.releaseSha && <p className="settings-description">Server build <code>{String(serverInfo.releaseSha).slice(0, 12)}</code></p>}
             {onOpenOnboarding && <button type="button" className="secondary-button" onClick={onOpenOnboarding}>Open the setup guide</button>}
           </section>
+          {accounts.length > 1 && onSetDraftAccountHidden && (
+            <section className="settings-section drafts-settings-section">
+              <div className="settings-section-title"><h3>Fresh Drafts</h3><Icon name="draft" size={20} /></div>
+              <p className="settings-description">Choose whose drafts appear above the inbox. A hidden account keeps its drafts in the Drafts folder; nothing on the mail server changes.</p>
+              <ul className="draft-account-list">
+                {accounts.map((account) => {
+                  const shown = !hiddenDraftAccounts.includes(String(account.id));
+                  return (
+                    <li key={account.id}>
+                      <label>
+                        <input type="checkbox" checked={shown} onChange={(event) => onSetDraftAccountHidden(account.id, !event.target.checked)} />
+                        <span><strong>{account.email}</strong>{account.name && account.name !== account.email ? <small>{account.name}</small> : null}</span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           <section className="settings-section privacy-section">
             <div className="settings-section-title"><h3>Privacy</h3><Icon name="shield" size={20} /></div>
             <p className="settings-description">Keep email content from identifying you.</p>

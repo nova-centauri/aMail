@@ -21,7 +21,7 @@ const drafts = [
 ];
 
 describe('FreshDraftsCard', () => {
-  it('renders recipient, subject, and saved date as openable pills', async () => {
+  it('renders recipient, subject, and saved date as openable cards', async () => {
     const user = userEvent.setup();
     const onOpen = vi.fn();
     const onDismiss = vi.fn();
@@ -60,5 +60,29 @@ describe('FreshDraftsCard', () => {
   it('hides when there are no drafts', () => {
     const { container } = render(<FreshDraftsCard drafts={[]} onOpen={vi.fn()} onDismiss={vi.fn()} onDelete={vi.fn()} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('shows what the draft says and which account sends it', () => {
+    const accounts = [
+      { id: 'acc-me', email: 'sam@rivera.example', color: '#2589f5' },
+      { id: 'acc-shop', email: 'shop@rivera.example' },
+    ];
+    render(
+      <FreshDraftsCard
+        drafts={[{ ...drafts[0], accountId: 'acc-shop', textBody: 'The press is free Thursday morning.', attachments: [{ filename: 'quote.pdf' }] }]}
+        accounts={accounts}
+        onOpen={vi.fn()}
+        onDismiss={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('The press is free Thursday morning.')).toBeInTheDocument();
+    expect(screen.getByTitle('From shop@rivera.example')).toBeInTheDocument();
+    expect(screen.getByTitle('1 attached')).toBeInTheDocument();
+  });
+
+  it('does not name the account when there is only one', () => {
+    render(<FreshDraftsCard drafts={[{ ...drafts[0], accountId: 'acc-me' }]} accounts={[{ id: 'acc-me', email: 'sam@rivera.example' }]} onOpen={vi.fn()} onDismiss={vi.fn()} onDelete={vi.fn()} />);
+    expect(screen.queryByTitle('From sam@rivera.example')).not.toBeInTheDocument();
   });
 });

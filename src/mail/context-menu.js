@@ -173,10 +173,13 @@ export function messageContextMenu(message, { expanded = true, canReplyAll = fal
 }
 
 /** Menu for a Fresh Drafts pill. */
-export function draftContextMenu(draft, { handlers = {} } = {}) {
+export function draftContextMenu(draft, { handlers = {}, account = null } = {}) {
   if (!draft) return null;
   const items = [item('open', 'Open draft', { icon: 'compose', onSelect: () => handlers.open?.(draft) })];
   if (handlers.dismiss) items.push(item('dismiss', 'Dismiss from Fresh Drafts', { icon: 'close', onSelect: () => handlers.dismiss(draft) }));
+  if (handlers.hideAccount && draft.accountId) {
+    items.push(item('hide-account', `Hide drafts from ${account?.email || 'this account'}`, { icon: 'eyeOff', onSelect: () => handlers.hideAccount(draft) }));
+  }
   if (handlers.remove) items.push(SEPARATOR, item('delete', 'Delete draft', { icon: 'trash', danger: true, onSelect: () => handlers.remove(draft) }));
   return { title: draft.subject || '(no subject)', items };
 }

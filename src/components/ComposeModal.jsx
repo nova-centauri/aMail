@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { formatAttachmentSize } from '../mail/dates.js';
 import { parseRecipientList } from '../mail/people.js';
 import { editorHtmlToStored, htmlToPlainText, signaturePreviewHtml, storedComposeToEditorHtml } from '../mail/signature.js';
+import { readUiPrefs, writeUiPrefs } from '../storage.js';
 import { Icon } from './Icon.jsx';
 import { IconButton } from './ui.jsx';
 import { RecipientField } from './RecipientField.jsx';
@@ -30,6 +31,13 @@ async function readFileAsAttachment(file) {
   };
 }
 
+// The large writer is the default. Whichever size was picked last is kept, so
+// someone who prefers the corner window gets it back on the next message.
+function initialExpanded(initialReply) {
+  if (typeof initialReply?.expanded === 'boolean') return initialReply.expanded;
+  return readUiPrefs().composeExpanded !== false;
+}
+
 function initialHtmlBody(initialReply) {
   if (initialReply?.htmlBody) return storedComposeToEditorHtml(initialReply.htmlBody);
   if (initialReply?.body) return storedComposeToEditorHtml(initialReply.body);
@@ -45,7 +53,9 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
   const [attachments, setAttachments] = useState(initialReply?.attachments || []);
   const [extraFields, setExtraFields] = useState(Boolean(initialReply?.cc || initialReply?.bcc));
   const [isMinimized, setIsMinimized] = useState(false);
-  const [isExpanded, setIsExpanded] = useState(Boolean(initialReply?.expanded));
+  const [isExpanded, setIsExpanded] = useState(() => initialExpanded(initialReply));
+  // Where the caret starts: the first empty thing the writer has to fill.
+  const [focusRecipients] = useState(() => !parseRecipientList(initialReply?.to || '').length);
   const [isSending, setIsSending] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [draftId, setDraftId] = useState(initialReply?.draftId || '');
@@ -61,7 +71,6 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
   const fileRef = useRef(null);
   const pristineRef = useRef(true);
   const saveDraftRef = useRef(null);
-  const expandedRef = useRef(isExpanded);
   const closingRef = useRef(closing);
   toRef.current = to;
   ccRef.current = cc;
@@ -69,7 +78,6 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
   subjectRef.current = subject;
   attachmentsRef.current = attachments;
   draftIdRef.current = draftId;
-  expandedRef.current = isExpanded;
   closingRef.current = closing;
   useEffect(() => {
     setSenderId((current) => {
@@ -188,10 +196,6 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
       if (event.key !== 'Escape' || closingRef.current) return;
       event.preventDefault();
       event.stopPropagation();
-      if (expandedRef.current) {
-        setIsExpanded(false);
-        return;
-      }
       void saveDraftRef.current?.({ closeAfter: true });
     };
     window.addEventListener('keydown', handleEscape);
@@ -225,6 +229,12 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     } catch (readError) {
       setError(readError.message || 'The file could not be attached.');
     }
+  };
+  const toggleExpanded = () => {
+    const next = isMinimized ? true : !isExpanded;
+    setIsExpanded(next);
+    setIsMinimized(false);
+    writeUiPrefs({ composeExpanded: next });
   };
   const removeAttachment = (index) => {
     pristineRef.current = false;
@@ -285,12 +295,14 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     }
   };
   return (
-    <div className={`compose-window ${closing ? 'is-closing' : ''} ${isMinimized ? 'is-minimized' : ''} ${isExpanded ? 'is-expanded' : ''}`} role="dialog" aria-modal="true" aria-label="New message">
+    <>
+    {isExpanded && !isMinimized && <div className={`compose-scrim ${closing ? 'is-closing' : ''}`} aria-hidden="true" />}
+    <div className={`compose-window ${closing ? 'is-closing' : ''} ${isMinimized ? 'is-minimized' : ''} ${isExpanded && !isMinimized ? 'is-expanded' : ''}`} role="dialog" aria-modal="true" aria-label="New message">
       <div className="compose-titlebar">
         <span>{draftId ? 'Draft' : initialReply?.mode === 'reply' || initialReply?.mode === 'reply-all' ? 'Reply' : initialReply?.mode === 'forward' ? 'Forward' : 'New Message'}</span>
         <div>
-          <IconButton label={isMinimized ? 'Restore' : 'Minimize'} onClick={() => { setIsMinimized((value) => !value); if (!isMinimized) setIsExpanded(false); }}><Icon name="minimize" size={17} /></IconButton>
-          <IconButton label={isExpanded ? 'Exit full screen' : 'Full screen'} onClick={() => { setIsExpanded((value) => !value); setIsMinimized(false); }}><Icon name="expand" size={16} /></IconButton>
+          <IconButton label={isMinimized ? 'Restore' : 'Minimize'} onClick={() => setIsMinimized((value) => !value)}><Icon name="minimize" size={17} /></IconButton>
+          <IconButton label={isExpanded && !isMinimized ? 'Small window' : 'Large window'} onClick={toggleExpanded}><Icon name="expand" size={16} /></IconButton>
           <IconButton label={isSavingDraft ? 'Saving draft' : 'Save and close'} onClick={() => void saveDraft({ closeAfter: true })} disabled={isSending || isSavingDraft}><Icon name="close" size={17} /></IconButton>
         </div>
       </div>
@@ -303,7 +315,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
               onChange={editRecipients(setTo)}
               contacts={contacts}
               placeholder="Recipients"
-              autoFocus={!initialReply?.draftId}
+              autoFocus={focusRecipients}
               extra={<button type="button" onClick={() => setExtraFields((value) => !value)}>{extraFields ? 'Hide' : 'Cc Bcc'}</button>}
             />
           </div>
@@ -333,6 +345,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
             onChange={onBodyChange}
             placeholder="Write your message"
             ariaLabel="Message body"
+            autoFocus={!focusRecipients}
           />
           {senderAccount?.signature && (
             <div
@@ -374,5 +387,6 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
         </form>
       )}
     </div>
+    </>
   );
 }

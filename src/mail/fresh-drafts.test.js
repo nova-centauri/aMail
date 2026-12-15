@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   draftRecipientLabel,
+  draftSnippetLabel,
   draftSubjectLabel,
   isFreshDraft,
   normalizeFreshDraft,
+  normalizeHiddenDraftAccounts,
   pruneDismissedFreshDrafts,
   visibleFreshDrafts,
 } from './fresh-drafts.js';
@@ -43,5 +45,23 @@ describe('fresh drafts', () => {
     expect(pruneDismissedFreshDrafts({ gone: '2026-09-06T00:00:00.000Z', extra: '2026-01-01T00:00:00.000Z' }, drafts)).toEqual({
       gone: '2026-09-06T00:00:00.000Z',
     });
+  });
+
+  it('leaves drafts from hidden accounts out, whatever their age', () => {
+    const drafts = [
+      normalizeFreshDraft({ id: 'mine', accountId: 'acc-me', updatedAt: '2026-09-06T00:00:00.000Z' }),
+      normalizeFreshDraft({ id: 'shared', accountId: 'acc-shared', updatedAt: '2026-09-07T00:00:00.000Z' }),
+    ];
+    expect(visibleFreshDrafts(drafts, {}).map((draft) => draft.id)).toEqual(['shared', 'mine']);
+    expect(visibleFreshDrafts(drafts, {}, { hiddenAccountIds: ['acc-shared'] }).map((draft) => draft.id)).toEqual(['mine']);
+    expect(normalizeHiddenDraftAccounts(['a', 'a', '', null, 7])).toEqual(['a', '7']);
+    expect(normalizeHiddenDraftAccounts('acc-shared')).toEqual([]);
+  });
+
+  it('summarises the body in one short line of text', () => {
+    expect(draftSnippetLabel({ textBody: 'Hi Maya,\n\n  Thanks for the proofs.  ' })).toBe('Hi Maya, Thanks for the proofs.');
+    expect(draftSnippetLabel({ htmlBody: '<style>p{color:red}</style><p>Quote&nbsp;attached</p>' })).toBe('Quote attached');
+    expect(draftSnippetLabel({ textBody: 'x'.repeat(400) })).toHaveLength(180);
+    expect(draftSnippetLabel({})).toBe('');
   });
 });

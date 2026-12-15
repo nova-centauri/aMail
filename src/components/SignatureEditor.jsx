@@ -33,6 +33,7 @@ export function SignatureEditor({
   variant = 'signature',
   placeholder,
   ariaLabel,
+  autoFocus = false,
 }) {
   const isCompose = variant === 'compose';
   const visualLabel = ariaLabel || (isCompose ? 'Message body' : 'Signature');
@@ -79,6 +80,12 @@ export function SignatureEditor({
     const next = isCompose ? String(draft || '') : storedSignatureToEditorHtml(draft);
     if (visualRef.current.innerHTML !== next) visualRef.current.innerHTML = next;
   }, [draft, mode, isCompose]);
+
+  // Runs after the effect above has filled the editor, so the caret lands at
+  // the top of the text (above a quoted reply) and not in an empty box.
+  useEffect(() => {
+    if (autoFocus && !disabled) visualRef.current?.focus({ preventScroll: true });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const persistable = (next) => {
     const raw = String(next ?? '');

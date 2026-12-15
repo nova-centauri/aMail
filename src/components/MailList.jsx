@@ -162,7 +162,7 @@ function SkeletonRows() {
   );
 }
 
-export function MailList({ threads, totalCount, categoryCounts, selectedThread, cursorThreadId, loading, folder, query, activeCategory, setActiveCategory, selectedIds, setSelectedIds, onOpenThread, onToggleStar, onRefresh, onBulkAction, onCompose, onClearSearch, hideSmartFilters = false, freshDrafts = [], onOpenFreshDraft, onDismissFreshDraft, onDeleteFreshDraft, onViewAllDrafts, onReply, onForward, onNotice, deepSearch = null, onCancelDeepSearch }) {
+export function MailList({ threads, totalCount, categoryCounts, selectedThread, cursorThreadId, loading, folder, query, activeCategory, setActiveCategory, selectedIds, setSelectedIds, onOpenThread, onToggleStar, onRefresh, onBulkAction, onCompose, onClearSearch, hideSmartFilters = false, freshDrafts = [], onOpenFreshDraft, onDismissFreshDraft, onDeleteFreshDraft, onViewAllDrafts, draftAccounts = [], onHideDraftAccount, onReply, onForward, onNotice, deepSearch = null, onCancelDeepSearch }) {
   const allSelected = threads.length > 0 && threads.every((thread) => selectedIds.includes(thread.id));
   const toggleAll = () => setSelectedIds(allSelected ? [] : threads.map((thread) => thread.id));
   const toggleOne = (thread, checked) => setSelectedIds((current) => checked ? [...new Set([...current, thread.id])] : current.filter((id) => id !== thread.id));
@@ -188,7 +188,8 @@ export function MailList({ threads, totalCount, categoryCounts, selectedThread, 
     context: { threadId: thread.id },
   });
   const openDraftMenu = (event, draft) => openMenu(event, draftContextMenu(draft, {
-    handlers: { open: onOpenFreshDraft, dismiss: onDismissFreshDraft, remove: onDeleteFreshDraft },
+    account: draftAccounts.find((account) => String(account.id) === String(draft?.accountId || '')) || null,
+    handlers: { open: onOpenFreshDraft, dismiss: onDismissFreshDraft, remove: onDeleteFreshDraft, hideAccount: onHideDraftAccount },
   }));
   return (
     <section className={`mail-list-panel ${selectedThread ? 'has-selected-thread' : ''}`} aria-label="Conversation list">
@@ -205,6 +206,7 @@ export function MailList({ threads, totalCount, categoryCounts, selectedThread, 
       {folder === 'inbox' && freshDrafts.length > 0 && (
         <FreshDraftsCard
           drafts={freshDrafts}
+          accounts={draftAccounts}
           onOpen={onOpenFreshDraft}
           onDismiss={onDismissFreshDraft}
           onDelete={onDeleteFreshDraft}
