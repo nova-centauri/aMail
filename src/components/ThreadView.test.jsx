@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ThreadView } from './ThreadView.jsx';
@@ -46,5 +46,61 @@ describe('ThreadView', () => {
     expect(screen.getByRole('button', { name: 'Downloading figma-invoice-july.pdf' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Downloading figma-invoice-july.pdf' }));
     expect(screen.getAllByRole('button', { name: 'Downloading figma-invoice-july.pdf' })).toHaveLength(1);
+  });
+
+  describe('remote images', () => {
+    const blocked = {
+      id: 'newsletter',
+      threadId: 'newsletter',
+      subject: 'Spring catalogue',
+      folder: 'inbox',
+      messages: [{
+        id: 'n1',
+        from: { name: 'Print Supply', email: 'news@printsupply.example' },
+        to: ['Sam Rivera'],
+        timestamp: '2026-09-02T15:00:00.000Z',
+        body: 'New stock.',
+        remoteContentBlocked: true,
+      }],
+    };
+    const view = (props) => <ThreadView thread={blocked} activeFolder="inbox" onBack={vi.fn()} onAction={vi.fn()} onReply={vi.fn()} onReplyAll={vi.fn()} onForward={vi.fn()} onToggleStar={vi.fn()} allowPrivateImages {...props} />;
+
+    it('waits for a click by default', async () => {
+      const onLoadRemote = vi.fn();
+      render(view({ onLoadRemote }));
+      expect(onLoadRemote).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: 'Load images' }));
+      expect(onLoadRemote).toHaveBeenCalledWith(blocked.messages[0]);
+    });
+
+    it('loads once, quietly, when automatic loading is on', async () => {
+      const onLoadRemote = vi.fn().mockResolvedValue(true);
+      const { rerender } = render(view({ onLoadRemote, autoLoadImages: true }));
+      expect(onLoadRemote).toHaveBeenCalledTimes(1);
+      expect(onLoadRemote).toHaveBeenCalledWith(blocked.messages[0], { silent: true });
+      expect(screen.queryByRole('button', { name: 'Load images' })).not.toBeInTheDocument();
+      rerender(view({ onLoadRemote, autoLoadImages: true }));
+      expect(onLoadRemote).toHaveBeenCalledTimes(1);
+    });
+
+    it('says so when a relayed image fails after loading was allowed, and offers another try', async () => {
+      const onLoadRemote = vi.fn();
+      const loaded = { ...blocked, messages: [{ ...blocked.messages[0], remoteContentLoaded: true, bodyHtml: '<p>New stock.</p><img data-remote-content="/api/content/remote?token=t1" data-remote-url="https://cdn.example.test/a.png" data-remote-blocked="image">' }] };
+      const { container } = render(<ThreadView thread={loaded} activeFolder="inbox" onBack={vi.fn()} onAction={vi.fn()} onReply={vi.fn()} onReplyAll={vi.fn()} onForward={vi.fn()} onToggleStar={vi.fn()} allowPrivateImages onLoadRemote={onLoadRemote} />);
+      const image = container.querySelector('.html-email-body img');
+      expect(image).toHaveAttribute('src', '/api/content/remote?token=t1');
+      expect(screen.queryByText('An image could not be loaded')).not.toBeInTheDocument();
+      fireEvent.error(image);
+      expect(await screen.findByText('An image could not be loaded')).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onLoadRemote).toHaveBeenCalledWith(loaded.messages[0]);
+    });
+
+    it('brings the button back when the automatic load fails, without retrying', async () => {
+      const onLoadRemote = vi.fn().mockResolvedValue(false);
+      render(view({ onLoadRemote, autoLoadImages: true }));
+      expect(await screen.findByRole('button', { name: 'Load images' })).toBeInTheDocument();
+      expect(onLoadRemote).toHaveBeenCalledTimes(1);
+    });
   });
 });

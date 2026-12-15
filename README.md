@@ -135,6 +135,7 @@ All settings are environment variables; see [`.env.example`](.env.example) for t
 | `AMAIL_TYPESENSE_URL`, `AMAIL_TYPESENSE_API_KEY` | Typesense listen URL and API key. Compose sets both; the service is not published on the host |
 | `TYPESENSE_API_KEY`, `TYPESENSE_MEMORY_LIMIT` | Key and memory cap for the Compose Typesense container (default `768m`) |
 | `REMOTE_CONTENT_PROXY_URL` | Set by `deploy/launch.sh` to route remote images via Tor/Privoxy |
+| `AMAIL_REMOTE_CONTENT_DIRECT` | Off by default. `true` fetches remote images from the server's own address instead of through Tor: faster and works with hosts that block Tor, but the sender's image host sees the server's IP and that the message was opened |
 | `AMAIL_WEBHOOK_URL`, `AMAIL_WEBHOOK_SECRET`, `AMAIL_WEBHOOK_EVENTS` | One webhook subscription defined in the environment (events default to `message.received`). Others are created over REST/MCP |
 | `AMAIL_WEBHOOK_ALLOW_HOSTS` | Exact hosts a webhook may target although they are private or plain http (a receiver on your LAN). Empty: public https only |
 | `AMAIL_WEBHOOK_TIMEOUT_MS`, `AMAIL_WEBHOOK_MAX_CONSECUTIVE_FAILURES`, `AMAIL_WEBHOOK_MAX_QUEUE`, `AMAIL_WEBHOOK_DELIVERY_LOG_SIZE` | Webhook delivery limits (10 s, 20, 1000, 100) |
@@ -182,7 +183,7 @@ Smart classification runs locally and is versioned; when rules or `AMAIL_OPS_SOU
 
 ## Privacy model
 
-aMail never lets the browser fetch remote mail content. Approved images are proxied by the server — through Tor/Privoxy in the default launch mode — and known trackers stay blocked. URLs targeting loopback, private, link-local, multicast, and cloud-metadata ranges are rejected. Without the relay, remote content fails closed rather than using the host's direct connection. IMAP/SMTP traffic itself is not anonymised.
+aMail never lets the browser fetch remote mail content. Approved images are proxied by the server — through Tor/Privoxy in the default launch mode — and known trackers stay blocked. URLs targeting loopback, private, link-local, multicast, and cloud-metadata ranges are rejected. Without the relay, remote content fails closed rather than using the host's direct connection, unless the operator has set `AMAIL_REMOTE_CONTENT_DIRECT=true` (see `deploy/README.md`). IMAP/SMTP traffic itself is not anonymised.
 
 ## Keyboard shortcuts
 

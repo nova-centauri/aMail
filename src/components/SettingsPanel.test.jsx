@@ -82,3 +82,17 @@ describe('SettingsPanel Fresh Drafts accounts', () => {
     expect(onSetDraftAccountHidden).toHaveBeenCalledWith('me', false);
   });
 });
+
+describe('SettingsPanel image loading', () => {
+  it('turns on automatic image loading and says what the server reveals', async () => {
+    window.localStorage.clear();
+    let privacy = { privateImages: false, autoLoadImages: false };
+    const setPrivacy = vi.fn((update) => { privacy = update(privacy); });
+    render(<SettingsPanel open onClose={vi.fn()} accounts={[account]} activeAccount={null} setActiveAccount={vi.fn()} privacy={privacy} setPrivacy={setPrivacy} density="Default" setDensity={vi.fn()} onAddAccount={vi.fn()} onUnlock={vi.fn()} onSaveSignature={vi.fn()} serverInfo={{ remoteContentDirect: true }} />);
+    expect(screen.getByText(/see the server's IP, never this browser's/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('checkbox', { name: /Load images automatically/ }));
+    expect(privacy).toEqual({ privateImages: true, autoLoadImages: true });
+    expect(JSON.parse(window.localStorage.getItem('amail-ui-prefs'))).toMatchObject({ privateImages: true, autoLoadImages: true });
+    window.localStorage.clear();
+  });
+});

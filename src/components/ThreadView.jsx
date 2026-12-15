@@ -87,10 +87,23 @@ function AttachmentChip({ attachment, index, progress, onDownload }) {
   );
 }
 
-function MessageBody({ message, onLoadRemote, allowPrivateImages, downloadProgress, onDownloadAttachment }) {
+function MessageBody({ message, onLoadRemote, allowPrivateImages, autoLoadImages = false, downloadProgress, onDownloadAttachment }) {
   const timeline = useMemo(() => messageTimelineContent(message), [message.body, message.bodyHtml]);
   const [showQuoted, setShowQuoted] = useState(false);
   useEffect(() => setShowQuoted(false), [message.id]);
+  // One attempt per message. While it runs the notice stays out of the way;
+  // if it fails the notice comes back with its button, and nothing retries.
+  const [autoLoad, setAutoLoad] = useState({ id: '', failed: false });
+  useEffect(() => {
+    if (!autoLoadImages || !message.remoteContentBlocked || message.remoteContentLoaded) return;
+    if (autoLoad.id === message.id) return;
+    const id = message.id;
+    setAutoLoad({ id, failed: false });
+    Promise.resolve(onLoadRemote?.(message, { silent: true }))
+      .then((loaded) => { if (loaded === false) setAutoLoad({ id, failed: true }); })
+      .catch(() => setAutoLoad({ id, failed: true }));
+  }, [autoLoadImages, message.id, message.remoteContentBlocked, message.remoteContentLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  const awaitingAutoLoad = autoLoadImages && !(autoLoad.id === message.id && autoLoad.failed);
   const displayHtml = showQuoted ? message.bodyHtml : timeline.bodyHtml;
   const displayBody = showQuoted ? message.body : timeline.body;
   const paragraphs = String(displayBody || '').split(/\n\s*\n/).filter(Boolean);
@@ -98,21 +111,44 @@ function MessageBody({ message, onLoadRemote, allowPrivateImages, downloadProgre
     () => sanitizeEmailHtml(displayHtml, Boolean(message.remoteContentLoaded && allowPrivateImages)),
     [displayHtml, message.remoteContentLoaded, allowPrivateImages],
   );
+  // Asking for images only issues relay addresses; each picture is fetched
+  // afterwards and can still fail (relay down, host refusing). Image errors do
+  // not bubble, so they are caught on the way down.
+  const bodyRef = useRef(null);
+  const [failedImages, setFailedImages] = useState(0);
+  useEffect(() => {
+    setFailedImages(0);
+    const node = bodyRef.current;
+    if (!node) return undefined;
+    const onError = (event) => {
+      const src = event.target?.getAttribute?.('src') || '';
+      if (event.target?.tagName === 'IMG' && src.startsWith('/api/content/remote')) setFailedImages((count) => count + 1);
+    };
+    node.addEventListener('error', onError, true);
+    return () => node.removeEventListener('error', onError, true);
+  }, [safeHtml]);
   return (
     <div className="message-body">
-      {message.remoteContentBlocked && (!message.remoteContentLoaded || !allowPrivateImages) && (
+      {failedImages > 0 && message.remoteContentLoaded && allowPrivateImages && (
+        <div className="privacy-notice" role="status">
+          <span className="notice-icon"><Icon name="eyeOff" size={18} /></span>
+          <div><strong>{failedImages === 1 ? 'An image could not be loaded' : `${failedImages} images could not be loaded`}</strong><span>The aMail server could not fetch it. The rest of the message is unaffected.</span></div>
+          <button type="button" onClick={() => onLoadRemote(message)}>Try again</button>
+        </div>
+      )}
+      {message.remoteContentBlocked && (!message.remoteContentLoaded || !allowPrivateImages) && !awaitingAutoLoad && (
         <div className="privacy-notice">
           <span className="notice-icon"><Icon name="eyeOff" size={18} /></span>
-          <div><strong>Remote content blocked for your privacy</strong><span>Known tracking pixels stay blocked; other images are never fetched directly.</span></div>
+          <div><strong>Remote content blocked for your privacy</strong><span>Known tracking pixels stay blocked; other images load through the aMail server, never straight from this browser.</span></div>
           {allowPrivateImages ? (
-            <button type="button" onClick={() => onLoadRemote(message)}>Load images privately</button>
+            <button type="button" onClick={() => onLoadRemote(message)}>Load images</button>
           ) : (
             <span className="private-load-off">Private image loading is off</span>
           )}
         </div>
       )}
       {safeHtml ? (
-        <div className="html-email-body" dangerouslySetInnerHTML={{ __html: safeHtml }} />
+        <div ref={bodyRef} className="html-email-body" dangerouslySetInnerHTML={{ __html: safeHtml }} />
       ) : paragraphs.length ? paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>) : <p className="muted-copy">This message has no plain-text preview.</p>}
       {timeline.stripped && (
         <button type="button" className="quoted-toggle" aria-expanded={showQuoted} onClick={() => setShowQuoted((value) => !value)}>
@@ -139,7 +175,7 @@ function MessageBody({ message, onLoadRemote, allowPrivateImages, downloadProgre
   );
 }
 
-function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onReplyAll, onForward, onContextMenu, allowPrivateImages, downloadProgress, onDownloadAttachment, cardRef }) {
+function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onReplyAll, onForward, onContextMenu, allowPrivateImages, autoLoadImages, downloadProgress, onDownloadAttachment, cardRef }) {
   const from = message.from || {};
   const recipientList = formatRecipients(message.to);
   const canReplyAll = [...recipientArray(message.to), ...recipientArray(message.cc)].length > 1;
@@ -166,7 +202,7 @@ function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onRep
               <IconButton label="Forward" onClick={() => onForward(message)}><Icon name="forward" size={18} /></IconButton>
             </div>
           </div>
-          <MessageBody message={message} onLoadRemote={onLoadRemote} allowPrivateImages={allowPrivateImages} downloadProgress={downloadProgress} onDownloadAttachment={onDownloadAttachment} />
+          <MessageBody message={message} onLoadRemote={onLoadRemote} allowPrivateImages={allowPrivateImages} autoLoadImages={autoLoadImages} downloadProgress={downloadProgress} onDownloadAttachment={onDownloadAttachment} />
           <div className="message-reply-actions">
             <button type="button" className="secondary-button" onClick={() => onReply(message)}><Icon name="reply" size={18} /> Reply</button>
             {canReplyAll && <button type="button" className="secondary-button" onClick={() => onReplyAll(message)}><Icon name="reply" size={18} /> Reply all</button>}
@@ -183,7 +219,7 @@ function conversationMessages(thread) {
   return [...messages].sort((left, right) => String(left.timestamp || '').localeCompare(String(right.timestamp || '')));
 }
 
-export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemote, onReply, onReplyAll, onForward, onToggleStar, onNotice, allowPrivateImages }) {
+export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemote, onReply, onReplyAll, onForward, onToggleStar, onNotice, allowPrivateImages, autoLoadImages = false }) {
   const sourceMessages = useMemo(() => conversationMessages(thread), [thread]);
   const messageKey = sourceMessages.map((message) => message.id).join('|');
   const classification = smartCategoryMetadata(thread);
@@ -345,6 +381,7 @@ export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemot
               onForward={(target) => onForward(thread, target)}
               onContextMenu={openMessageMenu}
               allowPrivateImages={allowPrivateImages}
+              autoLoadImages={autoLoadImages}
               downloadProgress={downloadProgress}
               onDownloadAttachment={downloadAttachment}
             />
