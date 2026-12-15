@@ -259,6 +259,32 @@ aMail must allow request bodies of at least 22 MB (nginx
 limits still apply (Postfix `message_size_limit`). `get_attachment` still
 returns at most 8 MiB, because it puts base64 in the tool result.
 
+## Fresh Drafts and the composer (December 2026)
+
+Fresh Drafts is the row of draft cards above the inbox. Each card shows the
+first recipient, the subject, two lines of the body, the sending account (when
+more than one is connected), the attachment count and when it was saved.
+
+**Leaving an account out.** A mailbox that is only read through aMail (a shared
+orders or support address, say) can have drafts that are never worked on here.
+The setting `freshDrafts.hiddenAccountIds` is an array of account ids whose
+drafts stay off the row. They remain in the Drafts folder and nothing changes
+on the mail server. Set it from Settings → Fresh Drafts, from a card's context
+menu ("Hide drafts from …"), or over the API:
+
+```sh
+curl -X PUT "$AMAIL/api/settings" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"settings":{"freshDrafts.hiddenAccountIds":["<account id>"]}}'
+```
+
+**Composer.** The writer opens as a large centred sheet. The title-bar button
+switches to the small corner window and the last choice is kept in the
+browser's `amail-ui-prefs` (`composeExpanded`). Contact suggestions appear
+while an address is being typed (or on Arrow Down), never just because the
+field has focus. The caret starts in the recipients when there are none and in
+the message otherwise. Escape saves the draft and closes.
+
 ## Provider notes
 
 - **Gmail**: `[Gmail]/Drafts` carries `\Drafts`. An APPENDed message there is a

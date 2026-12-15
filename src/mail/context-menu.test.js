@@ -180,6 +180,16 @@ describe('draftContextMenu', () => {
     find(menu, 'delete').onSelect();
     expect(handlers.remove).toHaveBeenCalledWith(draft);
   });
+
+  it('offers to hide the account a draft belongs to', () => {
+    const handlers = { open: vi.fn(), hideAccount: vi.fn() };
+    const draft = { id: 'd1', accountId: 'acc-shop', subject: 'Press window' };
+    const menu = draftContextMenu(draft, { handlers, account: { id: 'acc-shop', email: 'shop@rivera.example' } });
+    expect(labels(menu)).toEqual(['Open draft', 'Hide drafts from shop@rivera.example']);
+    find(menu, 'hide-account').onSelect();
+    expect(handlers.hideAccount).toHaveBeenCalledWith(draft);
+    expect(labels(draftContextMenu({ id: 'd2' }, { handlers }))).toEqual(['Open draft']);
+  });
 });
 
 describe('accountContextMenu', () => {

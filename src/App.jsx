@@ -16,7 +16,7 @@ import { Topbar } from './components/Topbar.jsx';
 import { Toast } from './components/ui.jsx';
 import { DEMO_PERSON_FLAGS, EMPTY_FOLDER_COUNTS, SMART_CATEGORIES, UNIFIED_ACCOUNT } from './mail/constants.js';
 import { demoAccounts, demoDraftThreads, demoMailboxThreads } from './mail/demo.js';
-import { normalizeFreshDraft, pruneDismissedFreshDrafts, visibleFreshDrafts } from './mail/fresh-drafts.js';
+import { FRESH_DRAFTS_HIDDEN_ACCOUNTS_SETTING, normalizeFreshDraft, normalizeHiddenDraftAccounts, pruneDismissedFreshDrafts, visibleFreshDrafts } from './mail/fresh-drafts.js';
 import { querySupportsDeepSearch } from './mail/deep-search.js';
 import { countSmartCategories, filterVisibleThreads, findPersonFlag } from './mail/filter.js';
 import { isUnauthorizedError, useLiveMailboxSync } from './mail/live-sync.js';
@@ -108,6 +108,7 @@ export default function App() {
   const demoDraftsSeededRef = useRef(false);
   const [savedDrafts, setSavedDrafts] = useState([]);
   const [dismissedFreshDrafts, setDismissedFreshDrafts] = useState(() => readDismissedFreshDrafts());
+  const [hiddenDraftAccounts, setHiddenDraftAccounts] = useState([]);
   const [deepSearch, setDeepSearch] = useState(null);
   const deepAbortRef = useRef(null);
   const deepSearchRef = useRef(null);
@@ -561,6 +562,9 @@ export default function App() {
       setOpsSources(Array.isArray(payload?.opsSources) ? payload.opsSources : []);
     }).catch(() => undefined);
     api('/health').then((payload) => { if (!cancelled) setServerInfo(payload || null); }).catch(() => undefined);
+    api('/settings').then((payload) => {
+      if (!cancelled) setHiddenDraftAccounts(normalizeHiddenDraftAccounts(payload?.settings?.[FRESH_DRAFTS_HIDDEN_ACCOUNTS_SETTING]));
+    }).catch(() => undefined);
     return () => { cancelled = true; };
   }, [authenticated, authRequired, sessionStamp]);
 
@@ -667,8 +671,8 @@ export default function App() {
 
   const visibleTotal = isDemo ? visibleThreads.length : mailTotal;
   const freshDrafts = useMemo(
-    () => (authenticated && !authRequired ? visibleFreshDrafts(savedDrafts, dismissedFreshDrafts) : []),
-    [authenticated, authRequired, dismissedFreshDrafts, savedDrafts],
+    () => (authenticated && !authRequired ? visibleFreshDrafts(savedDrafts, dismissedFreshDrafts, { hiddenAccountIds: hiddenDraftAccounts }) : []),
+    [authenticated, authRequired, dismissedFreshDrafts, hiddenDraftAccounts, savedDrafts],
   );
 
   const counts = useMemo(() => ({
@@ -728,7 +732,7 @@ export default function App() {
     setSelectedThread(null);
   };
 
-  const openSavedDraft = (source, { expanded = false } = {}) => {
+  const openSavedDraft = (source, { expanded } = {}) => {
     const draftMessage = source.messages?.at(-1) || source;
     const draftId = source.draftId || String(source.id || '').replace(/^draft:/, '');
     const attachments = source.attachments || draftMessage.attachments || [];
@@ -747,7 +751,7 @@ export default function App() {
       body,
       htmlBody: htmlBody || body,
       attachments,
-      expanded,
+      ...(typeof expanded === 'boolean' ? { expanded } : {}),
       sourceImported: source.sourceImported !== false && draftMessage.sourceImported !== false,
     });
     if (isDemo || !draftId) return;
@@ -1089,6 +1093,29 @@ export default function App() {
     writeDismissedFreshDrafts(next);
   };
 
+  // Stored on the server, so the choice follows the mailbox to every browser
+  // and agents can read or change it through /api/settings.
+  const setDraftAccountHidden = async (accountId, hidden) => {
+    const id = String(accountId || '');
+    if (!id) return;
+    const previous = hiddenDraftAccounts;
+    const next = hidden ? normalizeHiddenDraftAccounts([...previous, id]) : previous.filter((item) => item !== id);
+    setHiddenDraftAccounts(next);
+    const email = accounts.find((account) => account.id === id)?.email || 'that account';
+    if (!isDemo) {
+      try {
+        await api('/settings', { method: 'PUT', body: JSON.stringify({ settings: { [FRESH_DRAFTS_HIDDEN_ACCOUNTS_SETTING]: next } }) });
+      } catch {
+        setHiddenDraftAccounts(previous);
+        setNotice('That change could not be saved. Try again when the server is available.');
+        return;
+      }
+    }
+    setNotice(hidden
+      ? `Drafts from ${email} are hidden from Fresh Drafts. They stay in the Drafts folder; change this in Settings.`
+      : `Drafts from ${email} show in Fresh Drafts again.`);
+  };
+
   const deleteFreshDraft = async (draft) => {
     const id = String(draft?.draftId || draft?.id || '');
     if (!id) return;
@@ -1364,9 +1391,11 @@ export default function App() {
             onClearSearch={() => setQuery('')}
             hideSmartFilters={Boolean(activePersonFlag)}
             freshDrafts={freshDrafts}
-            onOpenFreshDraft={(draft) => { void openSavedDraft(draft, { expanded: true }); }}
+            onOpenFreshDraft={(draft) => { void openSavedDraft(draft); }}
             onDismissFreshDraft={dismissFreshDraft}
             onDeleteFreshDraft={(draft) => { void deleteFreshDraft(draft); }}
+            draftAccounts={identityAccounts}
+            onHideDraftAccount={(draft) => { void setDraftAccountHidden(draft?.accountId, true); }}
             onViewAllDrafts={() => { setActiveFolder('drafts'); setActiveCategory('all'); setActivePersonFlag(null); setQuery(''); setSelectedThread(null); setSelectedIds([]); }}
             onReply={(thread) => openReplyComposer(thread, thread.messages?.at(-1) || thread)}
             onForward={(thread) => openForwardComposer(thread, thread.messages?.at(-1) || thread)}
@@ -1386,6 +1415,8 @@ export default function App() {
         setActiveAccount={setActiveAccount}
         privacy={privacy}
         setPrivacy={setPrivacy}
+        hiddenDraftAccounts={hiddenDraftAccounts}
+        onSetDraftAccountHidden={setDraftAccountHidden}
         density={density}
         setDensity={updateDensity}
         onAddAccount={() => setAddAccountOpen(true)}

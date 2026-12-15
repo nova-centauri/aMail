@@ -60,29 +60,42 @@
   color: var(--ink-2); font-size: var(--fs-xs); font-weight: 650; white-space: nowrap;
 }
 .fresh-drafts-all:hover { color: var(--ink); background: var(--bg-3); }
-.fresh-drafts-scroll { min-width: 0; display: flex; align-items: stretch; gap: 8px; overflow-x: auto; padding: 2px; scrollbar-width: thin; }
-.fresh-draft-pill {
-  min-width: 220px; max-width: 280px; flex: 0 0 auto; padding: 4px 4px 4px 4px;
-  display: grid; grid-template-columns: minmax(0, 1fr) 28px 28px; align-items: center;
-  border: 1px solid var(--line-strong); border-radius: var(--r-xl); background: var(--bg-2);
-  transition: border-color var(--t-fast), background var(--t-fast);
+.fresh-drafts-intro strong em { margin-left: 4px; padding: 1px 7px; border-radius: var(--r-pill); color: var(--amber); background: var(--amber-soft); font-style: normal; font-variant-numeric: tabular-nums; }
+.fresh-drafts-scroll { min-width: 0; display: flex; align-items: stretch; gap: 10px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; scroll-snap-type: x proximity; }
+/* A draft is work waiting to be sent, so each one gets a card with enough of
+   the message to recognise it, not a one-line pill. */
+.fresh-draft-card {
+  position: relative; width: 320px; flex: 0 0 auto; display: flex; scroll-snap-align: start;
+  border: 1px solid var(--line-strong); border-radius: var(--r-lg); background: var(--bg-2);
+  transition: border-color var(--t-fast), background var(--t-fast), box-shadow var(--t-fast);
 }
-.fresh-draft-pill:hover { border-color: var(--accent-line); background: var(--bg-3); }
+.fresh-draft-card:hover, .fresh-draft-card:focus-within { border-color: var(--accent-line); background: var(--bg-3); box-shadow: var(--shadow-1); }
 .fresh-draft-open {
-  min-width: 0; padding: 6px 8px; display: grid; gap: 2px; text-align: left; border-radius: var(--r-lg);
+  min-width: 0; flex: 1; padding: 12px 14px 10px; display: grid; grid-template-rows: auto auto 1fr auto; gap: 3px;
+  text-align: left; border-radius: var(--r-lg);
 }
 .fresh-draft-open:hover { background: transparent; }
-.fresh-draft-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-xs); font-weight: 650; }
-.fresh-draft-meta { min-width: 0; display: flex; align-items: baseline; gap: 8px; color: var(--ink-3); font-size: var(--fs-2xs); }
-.fresh-draft-subject { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-weight: 550; }
-.fresh-draft-meta time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-.fresh-draft-pill .fresh-draft-action { width: 28px; height: 28px; }
+.fresh-draft-to { min-width: 0; padding-right: 56px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); font-weight: 650; }
+.fresh-draft-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); font-weight: 550; }
+.fresh-draft-snippet {
+  min-height: 2.9em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  color: var(--ink-2); font-size: var(--fs-xs); line-height: 1.45;
+}
+.fresh-draft-foot { min-width: 0; margin-top: 4px; display: flex; align-items: center; gap: 8px; color: var(--ink-3); font-size: var(--fs-2xs); }
+.fresh-draft-account { min-width: 0; flex: 1; display: inline-flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fresh-draft-account i { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--ink-3); }
+.fresh-draft-files { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; }
+.fresh-draft-foot time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.fresh-draft-actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 0; opacity: .55; transition: opacity var(--t-fast); }
+.fresh-draft-card:hover .fresh-draft-actions, .fresh-draft-card:focus-within .fresh-draft-actions { opacity: 1; }
+.fresh-draft-card .fresh-draft-action { width: 26px; height: 26px; }
 .density-compact-ui .fresh-drafts-card { padding-block: 6px; }
 .density-compact-ui .fresh-drafts-intro small { display: none; }
+.density-compact-ui .fresh-draft-snippet { min-height: 0; -webkit-line-clamp: 1; line-clamp: 1; }
 
 @container (max-width: 640px) {
   .fresh-drafts-intro small { display: none; }
-  .fresh-draft-pill { min-width: 200px; max-width: 240px; }
+  .fresh-draft-card { width: 264px; }
 }
 
 /* ---- Rows ---- */

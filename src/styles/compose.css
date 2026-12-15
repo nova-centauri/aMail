@@ -13,8 +13,25 @@
 @keyframes compose-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 .compose-window.is-closing { animation: compose-out var(--t-med) var(--ease) forwards; }
 @keyframes compose-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(10px); } }
-.compose-window.is-minimized { height: 44px; }
-.compose-window.is-expanded { top: calc(var(--topbar-h) + 12px); right: 24px; left: 24px; width: auto; height: auto; }
+.compose-window.is-minimized { width: min(340px, calc(100vw - 32px)); height: 44px; }
+/* Large writer: a centred sheet with a readable measure, not a full-bleed
+   window. Insets, not a transform, so the open/close animation still works. */
+.compose-window.is-expanded {
+  --compose-gutter: max(24px, calc(50vw - 520px));
+  top: calc(var(--topbar-h) + 12px); right: var(--compose-gutter); left: var(--compose-gutter); width: auto; height: auto;
+}
+.compose-scrim {
+  position: fixed; z-index: calc(var(--z-compose) - 1); inset: 0; background: rgba(8, 10, 14, .34);
+  animation: compose-scrim-in var(--t-med) var(--ease);
+}
+.compose-scrim.is-closing { opacity: 0; transition: opacity var(--t-med) var(--ease); }
+@keyframes compose-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+.compose-window.is-expanded .recipient-line { min-height: 46px; padding-inline: 22px; }
+.compose-window.is-expanded .compose-footer { padding-inline: 22px 16px; }
+.compose-window.is-expanded .compose-attachments, .compose-window.is-expanded .signature-preview { padding-inline: 22px; }
+.compose-window.is-expanded .compose-error { margin-inline: 22px; }
+.compose-window.is-expanded .compose-form .signature-editor.is-compose { padding: 10px 16px 0; }
+.compose-window.is-expanded .compose-form .signature-editor.is-compose .signature-editor-visual { padding: 14px 6px 8px; font-size: 15px; line-height: 1.6; }
 .compose-titlebar {
   height: 44px; flex: 0 0 auto; padding: 0 6px 0 14px; display: flex; align-items: center; justify-content: space-between;
   border-bottom: 1px solid var(--line); color: var(--ink); background: var(--bg-2); font-size: var(--fs-sm); font-weight: 600;
@@ -36,6 +53,9 @@
 
 .recipient-field { position: relative; min-width: 0; flex: 1; display: flex; align-items: flex-start; gap: 8px; }
 .recipient-chip-row { min-width: 0; flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0; cursor: text; }
+/* The address box shares the line with the chips and only wraps when it runs out of room. */
+.recipient-chip-row input { width: auto; min-width: 140px; flex: 1 1 140px; height: 26px; }
+.recipient-field > button { margin-top: 8px; }
 .recipient-chip { max-width: 100%; height: 26px; padding: 0 3px 0 10px; display: inline-flex; align-items: center; gap: 2px; border-radius: var(--r-pill); color: var(--blue); background: var(--blue-soft); font-size: var(--fs-xs); font-weight: 600; line-height: 1; }
 .recipient-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .recipient-chip.is-invalid { color: var(--red); background: var(--red-soft); }

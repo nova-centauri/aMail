@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api.js';
 import { ComposeModal } from './ComposeModal.jsx';
 
@@ -288,5 +288,63 @@ describe('ComposeModal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Send from account')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save draft' })).toBeEnabled();
+  });
+
+  describe('window size and focus', () => {
+    const props = { account, accounts: [account], contacts, isDemo: true, onSent: vi.fn(), onDraftSaved: vi.fn(), onDraftRemoved: vi.fn() };
+    afterEach(() => window.localStorage.clear());
+
+    it('opens large, and reopens small once the small window was chosen', async () => {
+      const user = userEvent.setup();
+      const first = render(<ComposeModal {...props} onClose={vi.fn()} />);
+      expect(screen.getByRole('dialog', { name: 'New message' })).toHaveClass('is-expanded');
+      await user.click(screen.getByRole('button', { name: 'Small window' }));
+      expect(screen.getByRole('dialog', { name: 'New message' })).not.toHaveClass('is-expanded');
+      first.unmount();
+      render(<ComposeModal {...props} onClose={vi.fn()} />);
+      expect(screen.getByRole('dialog', { name: 'New message' })).not.toHaveClass('is-expanded');
+      expect(screen.getByRole('button', { name: 'Large window' })).toBeInTheDocument();
+    });
+
+    it('keeps its size through minimize and restore', async () => {
+      const user = userEvent.setup();
+      render(<ComposeModal {...props} onClose={vi.fn()} />);
+      await user.click(screen.getByRole('button', { name: 'Minimize' }));
+      expect(screen.getByRole('dialog', { name: 'New message' })).toHaveClass('is-minimized');
+      expect(screen.getByRole('dialog', { name: 'New message' })).not.toHaveClass('is-expanded');
+      await user.click(screen.getByRole('button', { name: 'Restore' }));
+      expect(screen.getByRole('dialog', { name: 'New message' })).toHaveClass('is-expanded');
+    });
+
+    it('saves and closes on Escape from the large window', async () => {
+      const user = userEvent.setup();
+      const onClose = vi.fn();
+      render(<ComposeModal {...props} onClose={onClose} />);
+      await user.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not list contacts until something is typed, so the fields below stay clickable', async () => {
+      const user = userEvent.setup();
+      render(<ComposeModal {...props} onClose={vi.fn()} />);
+      const recipients = screen.getByLabelText('Recipients');
+      expect(recipients).toHaveFocus();
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      await user.type(recipients, 'may');
+      await user.click(await screen.findByRole('option', { name: /Maya Chen/i }));
+      expect(recipients).toHaveFocus();
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      await user.click(screen.getByLabelText('Subject'));
+      expect(screen.getByLabelText('Subject')).toHaveFocus();
+      await user.click(recipients);
+      await user.keyboard('{ArrowDown}');
+      expect(await screen.findByRole('option', { name: /Avery Thompson/i })).toBeInTheDocument();
+    });
+
+    it('puts the caret in the message when the recipients are already filled in', () => {
+      render(<ComposeModal {...props} onClose={vi.fn()} initialReply={{ mode: 'reply', to: 'maya@studio.com', subject: 'Re: Proofs', htmlBody: '<div><br></div><blockquote>Earlier</blockquote>' }} />);
+      expect(screen.getByRole('textbox', { name: 'Message body' })).toHaveFocus();
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
   });
 });

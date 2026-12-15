@@ -40,6 +40,7 @@ export function RecipientField({
     });
     onChange(merged);
     setQuery('');
+    setOpen(false);
     setActiveIndex(0);
   };
 
@@ -66,6 +67,15 @@ export function RecipientField({
   };
 
   const handleKeyDown = (event) => {
+    // Suggestions open only while typing, or on ArrowDown to browse. Opening
+    // them on focus covered the subject and body, so a click meant for those
+    // landed on a contact and the caret never left this field.
+    if (event.key === 'ArrowDown' && !showSuggestions && suggestions.length) {
+      event.preventDefault();
+      setOpen(true);
+      setActiveIndex(0);
+      return;
+    }
     if (event.key === 'Escape' && showSuggestions) {
       event.preventDefault();
       event.stopPropagation();
@@ -147,15 +157,14 @@ export function RecipientField({
               const complete = parts.slice(0, -1).map((part) => parseRecipientToken(part)).filter(Boolean);
               if (complete.length) addRecipients(complete);
               setQuery(parts.at(-1) || '');
-              setOpen(true);
+              setOpen(Boolean((parts.at(-1) || '').trim()));
               setActiveIndex(0);
               return;
             }
             setQuery(next);
-            setOpen(true);
+            setOpen(Boolean(next.trim()));
             setActiveIndex(0);
           }}
-          onFocus={() => setOpen(true)}
           onBlur={() => {
             commitQuery({ requireValid: true });
             setOpen(false);
