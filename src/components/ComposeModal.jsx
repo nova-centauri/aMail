@@ -8,6 +8,7 @@ import {
   COMPOSE_IMAGE_TYPES,
   findInlineAttachment,
   inlineImageFromFile,
+  liveAttachments,
   isComposeImageFile,
   markInlineAttachments,
   pendingQuotedImages,
@@ -166,17 +167,22 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
   // They are shown from its preview address; to be sent they must be files of
   // this message, so their bytes are copied in. Saving and sending wait for it.
   const pendingImagesRef = useRef(Promise.resolve());
+  const [uncopiedImages, setUncopiedImages] = useState(0);
   useEffect(() => {
     const wanted = pendingQuotedImages(htmlBodyRef.current, attachmentsRef.current);
-    if (!wanted.length || isDemo) return;
-    pendingImagesRef.current = Promise.all(wanted.map(async ({ cid, src }, position) => {
+    if (!wanted.length || isDemo) {
+      setUncopiedImages(0);
+      return;
+    }
+    const copy = async ({ cid, src }, position) => {
       try {
         const response = await fetch(src, { credentials: 'same-origin' });
-        if (!response.ok) return;
+        if (!response.ok) return false;
         const contentType = String(response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
-        if (!isComposeImageFile({ type: contentType })) return;
+        if (!isComposeImageFile({ type: contentType })) return false;
         const bytes = new Uint8Array(await response.arrayBuffer());
-        if (!bytes.length || bytes.length > MAX_COMPOSE_ATTACHMENT_BYTES || findInlineAttachment(attachmentsRef.current, cid)) return;
+        if (!bytes.length || bytes.length > MAX_COMPOSE_ATTACHMENT_BYTES) return false;
+        if (findInlineAttachment(attachmentsRef.current, cid)) return true;
         replaceAttachments([...attachmentsRef.current, {
           filename: `image-${position + 1}.${contentType.split('/')[1].replace('jpeg', 'jpg')}`,
           contentType,
@@ -185,10 +191,33 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
           contentId: cid,
           inline: true,
         }]);
+        return true;
       } catch {
-        // The picture stays out of the sent message; the text is unaffected.
+        return false;
       }
-    }));
+    };
+    pendingImagesRef.current = (async () => {
+      const results = await Promise.all(wanted.map(copy));
+      let failed = wanted.filter((_, index) => !results[index]);
+      // Preview addresses last a few minutes. A message that sat open longer
+      // than that needs new ones before its pictures can be copied.
+      if (failed.length && initialReply?.quotedMessageId) {
+        try {
+          const data = await api(`/messages/${encodeURIComponent(initialReply.quotedMessageId)}/remote-content`, { method: 'POST' });
+          const fresh = new Map(pendingQuotedImages(data?.htmlBody || data?.message?.htmlBody || '', [])
+            .map((item) => [item.cid.toLowerCase(), item.src]));
+          const retried = await Promise.all(failed.map((item, index) => {
+            const src = fresh.get(item.cid.toLowerCase());
+            return src ? copy({ cid: item.cid, src }, wanted.length + index) : false;
+          }));
+          failed = failed.filter((_, index) => !retried[index]);
+        } catch {
+          // Reported below.
+        }
+      }
+      // Said plainly, because the message would otherwise go out without them.
+      setUncopiedImages(failed.length);
+    })();
   }, [initialReply]); // eslint-disable-line react-hooks/exhaustive-deps
   const onBodyChange = (next) => {
     if (next === htmlBodyRef.current) return;
@@ -313,7 +342,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
         }
         next.push(await readFileAsAttachment(file));
       }
-      const total = next.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      const total = liveAttachments(htmlBodyRef.current, next).reduce((sum, item) => sum + (Number(item.size) || 0), 0);
       if (total > MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES) {
         setError('Attached files together must stay under 15 MB.');
         return;
@@ -332,7 +361,8 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
       setError('Only PNG, JPEG, GIF or WebP pictures can go in the message. Attach other files instead.');
       return null;
     }
-    const current = attachmentsRef.current;
+    // Limits count what would be sent now, not pictures already deleted from the text.
+    const current = liveAttachments(htmlBodyRef.current, attachmentsRef.current);
     if (file.size > MAX_COMPOSE_ATTACHMENT_BYTES) {
       setError(`${file.name || 'That picture'} is larger than 15 MB.`);
       return null;
@@ -494,6 +524,11 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
                 </span>
               ))}
             </div>
+          )}
+          {uncopiedImages > 0 && (
+            <p className="compose-error" role="status">
+              {uncopiedImages === 1 ? 'A picture' : `${uncopiedImages} pictures`} from the quoted message could not be copied and will not be sent. Close this and open the reply again to retry.
+            </p>
           )}
           {error && <p className="compose-error" role="alert">{error}</p>}
           <div className="compose-footer">

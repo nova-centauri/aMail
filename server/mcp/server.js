@@ -573,6 +573,7 @@ export function createAmailMcpServer({ config, repos, mailService, assertProbeAl
         filename: z.string(),
         contentType: z.string().optional(),
         content: z.string().describe('Base64 file bytes'),
+        contentId: z.string().optional().describe('Set this to show the file as a picture inside the body: put <img src="cid:THE-ID"> in htmlBody. Sent as an inline part'),
       })).optional().describe('Outbound attachments (base64). Combined size must stay under 15 MB.'),
     },
   }, async (input) => runTool(async () => {

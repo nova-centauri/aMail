@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  liveAttachments,
   markInlineAttachments,
   pendingQuotedImages,
   prepareComposeHtml,
@@ -97,5 +98,14 @@ describe('pictures in the composer', () => {
   it('leaves script and handlers out of the editor', () => {
     const editor = open('<img src="cid:photo@inline.amail" onerror="alert(1)" data-cid="x y"><script>alert(1)</script><img src="javascript:alert(1)">', { attachments: [photo] });
     expect(editor).not.toMatch(/onerror|script|javascript/);
+  });
+
+  it('counts only the pictures still in the text toward the limits, without forgetting the others', () => {
+    const second = { ...photo, filename: 'second.png', contentId: 'second@inline.amail', inline: true };
+    const all = [{ ...photo, inline: true }, second, quote];
+    const editor = '<p>One left</p><img src="blob:test/2" data-cid="second@inline.amail">';
+    expect(liveAttachments(editor, all)).toEqual([second, quote]);
+    expect(all).toHaveLength(3);
+    expect(liveAttachments('<p>None</p>', [quote])).toEqual([quote]);
   });
 });

@@ -235,6 +235,7 @@ export default function App() {
       htmlBody: quote(message.bodyHtml),
       threadId: thread.threadId || thread.id,
       replyToMessageId: message.rfcMessageId || undefined,
+      quotedMessageId: message.id,
     });
     refreshQuotedImages(message, quote);
   };
@@ -258,6 +259,7 @@ export default function App() {
       subject,
       body: `\n\n---------- Forwarded message ----------\nFrom: ${sender}\nDate: ${formatMessageDate(message.timestamp)}\nSubject: ${thread.subject || '(no subject)'}\n\n${original}`,
       htmlBody: quote(message.bodyHtml),
+      quotedMessageId: message.id,
     });
     refreshQuotedImages(message, quote);
   };

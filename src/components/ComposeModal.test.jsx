@@ -457,5 +457,43 @@ describe('ComposeModal', () => {
       await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
       expect(onSent.mock.calls[0][0].htmlBody).toBe('<p>Hi</p><img src="https://cdn.example.test/logo.png">');
     });
+
+    describe('quoted mail', () => {
+      const quoted = '<div><br></div><blockquote><img data-cid="logo@sender.example" src="/api/content/attachment?token=old" alt="Logo"></blockquote>';
+      const reply = { mode: 'reply', to: 'maya@studio.com', subject: 'Re: Proofs', htmlBody: quoted, quotedMessageId: 'm-7' };
+      const pngResponse = () => ({
+        ok: true,
+        headers: { get: () => 'image/png' },
+        arrayBuffer: async () => Uint8Array.from(atob(PNG), (char) => char.charCodeAt(0)).buffer,
+      });
+      afterEach(() => { vi.unstubAllGlobals(); api.mockReset(); });
+
+      it('asks for a new preview address when the old one has expired, then sends the picture inline', async () => {
+        const user = userEvent.setup();
+        const fetchMock = vi.fn(async (url) => (String(url).includes('token=old') ? { ok: false, status: 410 } : pngResponse()));
+        vi.stubGlobal('fetch', fetchMock);
+        api.mockImplementation(async (route) => {
+          if (route === '/messages/m-7/remote-content') return { htmlBody: '<img data-cid="logo@sender.example" src="/api/content/attachment?token=new">' };
+          return { message: { id: 'sent-1' } };
+        });
+        const onSent = vi.fn();
+        render(<ComposeModal {...props} isDemo={false} onSent={onSent} initialReply={reply} />);
+        await user.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/content/attachment?token=old', '/api/content/attachment?token=new']);
+        const [payload] = onSent.mock.calls[0];
+        expect(payload.attachments).toEqual([{ filename: 'image-2.png', contentType: 'image/png', size: expect.any(Number), content: PNG, contentId: 'logo@sender.example' }]);
+        expect(payload.htmlBody).toContain('src="cid:logo@sender.example"');
+        expect(payload.htmlBody).not.toMatch(/token=/);
+        expect(screen.queryByText(/could not be copied/)).not.toBeInTheDocument();
+      });
+
+      it('says so when a quoted picture cannot be copied', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 410 })));
+        api.mockRejectedValue(new Error('offline'));
+        render(<ComposeModal {...props} isDemo={false} onSent={vi.fn()} initialReply={reply} />);
+        expect(await screen.findByText(/A picture from the quoted message could not be copied and will not be sent/)).toBeInTheDocument();
+      });
+    });
   });
 });

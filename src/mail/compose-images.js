@@ -213,6 +213,20 @@ export function serializeComposeHtml(html, attachments = []) {
   };
 }
 
+/**
+ * The files the message would be sent with right now: attached files, plus
+ * the pictures still in the text. Used for size and count limits, so a
+ * picture that was deleted no longer counts. The stored list is left alone:
+ * undo can bring the picture back and it needs its file.
+ */
+export function liveAttachments(html, attachments = []) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!list.some((item) => item.inline)) return list;
+  const shown = new Set();
+  parse(html).querySelectorAll('img[data-cid]').forEach((image) => shown.add(normalizeCid(image.getAttribute('data-cid'))));
+  return list.filter((item) => !item.inline || shown.has(normalizeCid(item.contentId || item.cid)));
+}
+
 /** Quoted mail shows its inline pictures by preview path; these are the ones still to be copied in. */
 export function pendingQuotedImages(html, attachments = []) {
   const source = String(html || '');
