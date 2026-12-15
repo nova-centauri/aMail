@@ -23,12 +23,12 @@ import { sanitizeComposeHtml } from '../utils/signature.js';
 import { stringify } from '../db.js';
 import { legacyDraftSummary, prepareDraft, providerDraft } from './drafts.js';
 import { createDraftAttachmentFetcher, resolveAttachmentReferences } from './attachment-fetch.js';
+import { inlineDataImages, referencedContentIds } from './inline-images.js';
 import { scrubLogText } from '../logging.js';
 import {
   attachmentContentBuffer,
   MAX_COMPOSE_ATTACHMENT_BYTES,
   MAX_COMPOSE_ATTACHMENT_COUNT,
-  inlineDataImages,
   mailerAttachments,
   mergeDraftAttachments,
   normalizeComposeAttachments,
@@ -3315,7 +3315,7 @@ export function createMailService({
       inReplyTo: plan.inReplyTo || undefined,
       references: plan.references.length ? plan.references.join(' ') : undefined,
       headers: { 'X-Mailer': 'aMail' },
-      attachments: attachments.length ? mailerAttachments(attachments, { html: plan.htmlBody }) : undefined,
+      attachments: attachments.length ? mailerAttachments(attachments, { shownContentIds: referencedContentIds(plan.htmlBody) }) : undefined,
     });
     const rawMessage = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw || ''));
     if (!rawMessage.length) throw new Error('RFC822 compilation produced an empty draft.');
@@ -3528,7 +3528,7 @@ export function createMailService({
       inReplyTo: parent?.messageId || input.inReplyTo || undefined,
       references: references.length ? references.join(' ') : undefined,
       headers: { 'X-Mailer': 'aMail' },
-      attachments: attachments.length ? mailerAttachments(attachments, { html: signed.html }) : undefined,
+      attachments: attachments.length ? mailerAttachments(attachments, { shownContentIds: referencedContentIds(signed.html) }) : undefined,
     };
     let transport;
     let rawMessage;

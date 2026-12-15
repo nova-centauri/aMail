@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  inlineDataImages,
   mailerAttachments,
   mergeDraftAttachments,
   normalizeComposeAttachments,
-  referencedContentIds,
   safeContentId,
   storedAttachmentRecords,
 } from './compose-attachments.js';
+import { inlineDataImages, referencedContentIds } from './inline-images.js';
 
 test('compose attachments accept base64 bytes and reject oversize payloads', () => {
   const content = Buffer.from('hello notes').toString('base64');
@@ -116,7 +115,7 @@ test('a file the body shows is sent inline with its Content-ID; the rest stay at
   ];
   const html = '<p>See <img src="cid:shot@inline.amail"></p>';
   assert.deepEqual([...referencedContentIds(html)], ['shot@inline.amail']);
-  const mailer = mailerAttachments(attachments, { html });
+  const mailer = mailerAttachments(attachments, { shownContentIds: referencedContentIds(html) });
   assert.deepEqual(mailer.map((item) => [item.filename, item.contentDisposition, item.cid]), [
     ['shot.png', 'inline', 'Shot@inline.amail'],
     ['unused.png', 'attachment', undefined],

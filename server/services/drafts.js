@@ -1,5 +1,6 @@
 import { NotFoundError, ValidationError } from '../errors.js';
-import { inlineDataImages, mergeDraftAttachments, normalizeComposeAttachments } from './compose-attachments.js';
+import { mergeDraftAttachments, normalizeComposeAttachments } from './compose-attachments.js';
+import { inlineDataImages } from './inline-images.js';
 import { displayHtmlToComposeHtml, remoteImageUrls } from './message-html.js';
 import { sanitizeComposeHtml } from '../utils/signature.js';
 
