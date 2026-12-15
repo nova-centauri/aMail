@@ -78,6 +78,18 @@ describe('MailList', () => {
     expect(screen.queryByRole('region', { name: 'Fresh drafts' })).not.toBeInTheDocument();
   });
 
+  it('offers to hide a draft\'s account only when there is another account to see drafts from', () => {
+    const draft = { id: 'd1', accountId: 'a1', to: [{ name: 'Priya', email: 'priya@printworks.example' }], subject: 'Press window', updatedAt: '2026-09-06T12:00:00.000Z' };
+    const one = [{ id: 'a1', email: 'sam@rivera.example' }];
+    const { rerender } = render(<MailList {...defaults} freshDrafts={[draft]} draftAccounts={one} onHideDraftAccount={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByRole('button', { name: /open draft to priya/i }), { clientX: 30, clientY: 40, button: 2 });
+    expect(screen.queryByRole('menuitem', { name: /Hide drafts from/ })).not.toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    rerender(<MailList {...defaults} freshDrafts={[draft]} draftAccounts={[...one, { id: 'a2', email: 'shop@rivera.example' }]} onHideDraftAccount={vi.fn()} />);
+    fireEvent.contextMenu(screen.getByRole('button', { name: /open draft to priya/i }), { clientX: 30, clientY: 40, button: 2 });
+    expect(screen.getByRole('menuitem', { name: 'Hide drafts from sam@rivera.example' })).toBeInTheDocument();
+  });
+
   it('opens a context menu on a row and routes actions through the list callbacks', async () => {
     const user = userEvent.setup();
     const onBulkAction = vi.fn();

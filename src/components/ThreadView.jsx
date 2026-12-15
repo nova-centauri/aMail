@@ -111,8 +111,31 @@ function MessageBody({ message, onLoadRemote, allowPrivateImages, autoLoadImages
     () => sanitizeEmailHtml(displayHtml, Boolean(message.remoteContentLoaded && allowPrivateImages)),
     [displayHtml, message.remoteContentLoaded, allowPrivateImages],
   );
+  // Asking for images only issues relay addresses; each picture is fetched
+  // afterwards and can still fail (relay down, host refusing). Image errors do
+  // not bubble, so they are caught on the way down.
+  const bodyRef = useRef(null);
+  const [failedImages, setFailedImages] = useState(0);
+  useEffect(() => {
+    setFailedImages(0);
+    const node = bodyRef.current;
+    if (!node) return undefined;
+    const onError = (event) => {
+      const src = event.target?.getAttribute?.('src') || '';
+      if (event.target?.tagName === 'IMG' && src.startsWith('/api/content/remote')) setFailedImages((count) => count + 1);
+    };
+    node.addEventListener('error', onError, true);
+    return () => node.removeEventListener('error', onError, true);
+  }, [safeHtml]);
   return (
     <div className="message-body">
+      {failedImages > 0 && message.remoteContentLoaded && allowPrivateImages && (
+        <div className="privacy-notice" role="status">
+          <span className="notice-icon"><Icon name="eyeOff" size={18} /></span>
+          <div><strong>{failedImages === 1 ? 'An image could not be loaded' : `${failedImages} images could not be loaded`}</strong><span>The aMail server could not fetch it. The rest of the message is unaffected.</span></div>
+          <button type="button" onClick={() => onLoadRemote(message)}>Try again</button>
+        </div>
+      )}
       {message.remoteContentBlocked && (!message.remoteContentLoaded || !allowPrivateImages) && !awaitingAutoLoad && (
         <div className="privacy-notice">
           <span className="notice-icon"><Icon name="eyeOff" size={18} /></span>
@@ -125,7 +148,7 @@ function MessageBody({ message, onLoadRemote, allowPrivateImages, autoLoadImages
         </div>
       )}
       {safeHtml ? (
-        <div className="html-email-body" dangerouslySetInnerHTML={{ __html: safeHtml }} />
+        <div ref={bodyRef} className="html-email-body" dangerouslySetInnerHTML={{ __html: safeHtml }} />
       ) : paragraphs.length ? paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>) : <p className="muted-copy">This message has no plain-text preview.</p>}
       {timeline.stripped && (
         <button type="button" className="quoted-toggle" aria-expanded={showQuoted} onClick={() => setShowQuoted((value) => !value)}>
