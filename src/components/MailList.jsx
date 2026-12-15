@@ -189,7 +189,7 @@ export function MailList({ threads, totalCount, categoryCounts, selectedThread, 
   });
   const openDraftMenu = (event, draft) => openMenu(event, draftContextMenu(draft, {
     account: draftAccounts.find((account) => String(account.id) === String(draft?.accountId || '')) || null,
-    handlers: { open: onOpenFreshDraft, dismiss: onDismissFreshDraft, remove: onDeleteFreshDraft, hideAccount: onHideDraftAccount },
+    handlers: { open: onOpenFreshDraft, dismiss: onDismissFreshDraft, remove: onDeleteFreshDraft, hideAccount: draftAccounts.length > 1 ? onHideDraftAccount : undefined },
   }));
   return (
     <section className={`mail-list-panel ${selectedThread ? 'has-selected-thread' : ''}`} aria-label="Conversation list">
