@@ -720,3 +720,152 @@ test('too many files are refused before any URL is downloaded', async (t) => {
   assert.deepEqual(fetcher.calls, []);
   assert.equal(server.appends.length, 1);
 });
+
+const PNG_BYTES = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+const PNG_B64 = PNG_BYTES.toString('base64');
+
+test('a picture pasted into a draft is stored inline, reopens with its bytes, and is sent inline', async (t) => {
+  const { repos, service, server, account, sent } = harness(t);
+  const first = await service.saveDraft({
+    accountId: account.id,
+    to: ['jim@example.test'],
+    subject: 'Proof',
+    htmlBody: `<p>Here it is:</p><img src="data:image/png;base64,${PNG_B64}" alt="Proof">`,
+    attachments: [{ filename: 'quote.txt', contentType: 'text/plain', content: Buffer.from('quote').toString('base64') }],
+  });
+
+  const draft = first.draft;
+  const image = draft.attachments.find((item) => item.contentId);
+  assert.ok(image, 'the picture became a file of the draft');
+  assert.equal(image.content, PNG_B64);
+  assert.match(draft.htmlBody, new RegExp(`<img src="cid:${image.contentId}" alt="Proof"`));
+  assert.doesNotMatch(draft.htmlBody, /data:image/, 'the editable HTML stays small');
+
+  const onServer = await simpleParser(server.messages('Drafts')[0].raw, { skipImageLinks: true });
+  const inlinePart = onServer.attachments.find((item) => item.cid === image.contentId);
+  assert.equal(inlinePart.contentDisposition, 'inline');
+  assert.equal(inlinePart.related, true, 'the picture sits in multipart/related with the body');
+  assert.deepEqual(inlinePart.content, PNG_BYTES);
+  assert.equal(onServer.attachments.find((item) => item.filename === 'quote.txt').contentDisposition, 'attachment');
+
+  // The reader copy points at the same part.
+  const row = repos.messages.get(draft.id);
+  assert.match(row.htmlBody, new RegExp(`data-cid="${image.contentId}"`));
+  assert.equal(row.attachments.find((item) => item.contentId === image.contentId).contentType, 'image/png');
+
+  // The composer sends back what it was given: cid: in the body, the files by name.
+  const second = await service.saveDraft({
+    htmlBody: draft.htmlBody.replace('Here it is', 'Here it is again'),
+    attachments: draft.attachments.map(({ content, ...meta }) => meta),
+  }, draft.id);
+  assert.equal(second.draft.attachments.find((item) => item.contentId === image.contentId).content, PNG_B64, 'bytes are kept across saves');
+
+  await service.sendMessage({
+    accountId: account.id,
+    draftId: draft.id,
+    to: ['jim@example.test'],
+    subject: 'Proof',
+    htmlBody: second.draft.htmlBody,
+    attachments: second.draft.attachments,
+  });
+  const delivered = await simpleParser(sent[0].raw, { skipImageLinks: true });
+  assert.match(delivered.html, new RegExp(`src="cid:${image.contentId}"`));
+  const deliveredImage = delivered.attachments.find((item) => item.cid === image.contentId);
+  assert.equal(deliveredImage.contentDisposition, 'inline');
+  assert.deepEqual(deliveredImage.content, PNG_BYTES);
+  assert.equal(delivered.attachments.length, 2);
+});
+
+test('a logo embedded in the signature is sent as an inline part, not a data: URL', async (t) => {
+  const { repos, service, account, sent } = harness(t);
+  repos.accounts.update(account.id, { signature: `<p>Owner</p><img src="data:image/png;base64,${PNG_B64}" alt="Logo">` });
+  await service.sendMessage({ accountId: account.id, to: ['jim@example.test'], subject: 'Hello', htmlBody: '<p>Hi Jim</p>' });
+  const delivered = await simpleParser(sent[0].raw, { skipImageLinks: true });
+  assert.doesNotMatch(delivered.html, /data:image/);
+  assert.equal(delivered.attachments.length, 1);
+  assert.match(delivered.html, new RegExp(`src="cid:${delivered.attachments[0].cid}"`));
+  assert.deepEqual(delivered.attachments[0].content, PNG_BYTES);
+});
+
+test('a draft from another client keeps its inline picture when it is opened and saved here', async (t) => {
+  const { repos, service, server, account } = harness(t);
+  const raw = [
+    'Message-ID: <gmail-inline@example.test>',
+    'From: owner@example.test',
+    'To: jim@example.test',
+    'Subject: With a picture',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/related; boundary="r"',
+    '',
+    '--r',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    '<p>Typed in Gmail</p><img src="cid:ii_abc123" alt="Photo">',
+    '--r',
+    'Content-Type: image/png; name="photo.png"',
+    'Content-Disposition: inline; filename="photo.png"',
+    'Content-ID: <ii_abc123>',
+    'Content-Transfer-Encoding: base64',
+    '',
+    PNG_B64,
+    '--r--',
+    '',
+  ].join('\r\n');
+  const uid = server.seed('Drafts', raw, ['\\Draft']);
+  const thread = repos.threads.create({ account_id: account.id, subject: 'With a picture', normalized_subject: 'with a picture', latest_at: '2026-10-28T00:00:00.000Z' });
+  const imported = repos.messages.upsert({
+    account_id: account.id, thread_id: thread.id, mailbox: 'Drafts', uid,
+    rfc_message_id: '<gmail-inline@example.test>', in_reply_to: null, references_json: '[]',
+    subject: 'With a picture', from_name: '', from_email: account.email,
+    to_json: JSON.stringify([{ name: '', email: 'jim@example.test' }]), cc_json: '[]', bcc_json: '[]', reply_to_json: null,
+    sent_at: '2026-10-28T00:00:00.000Z', received_at: '2026-10-28T00:00:00.000Z',
+    // What sync stores: the display copy, with the picture made inert.
+    html_body: '<p>Typed in Gmail</p><img alt="Photo" data-cid="ii_abc123">', text_body: 'Typed in Gmail', snippet: 'Typed in Gmail',
+    attachments_json: JSON.stringify([{ index: 0, filename: 'photo.png', contentType: 'image/png', size: PNG_BYTES.length, contentId: 'ii_abc123' }]),
+    labels_json: '[]', is_read: 1, is_starred: 0, is_archived: 0, is_trashed: 0, is_spam: 0,
+    snoozed_until: null, is_sent: 0, is_draft: 1,
+  });
+
+  const { providerDraft } = await import('./drafts.js');
+  const opened = providerDraft(repos, imported.id);
+  assert.match(opened.htmlBody, /<img alt="Photo" src="cid:ii_abc123">/, 'the composer gets a body that still names the picture');
+
+  await service.saveDraft({
+    htmlBody: opened.htmlBody.replace('Typed in Gmail', 'Edited in aMail'),
+    attachments: opened.attachments,
+  }, imported.id);
+  const [live] = server.messages('Drafts');
+  const parsed = await simpleParser(live.raw, { skipImageLinks: true });
+  assert.match(parsed.html, /Edited in aMail/);
+  assert.match(parsed.html, /src="cid:ii_abc123"/);
+  assert.equal(parsed.attachments.length, 1);
+  assert.equal(parsed.attachments[0].cid, 'ii_abc123');
+  assert.equal(parsed.attachments[0].contentDisposition, 'inline');
+  assert.deepEqual(parsed.attachments[0].content, PNG_BYTES, 'the bytes were fetched from the server copy');
+});
+
+test('the composer is given short-lived URLs for a draft\'s server-only files and remote images', async () => {
+  const { draftForComposer } = await import('./drafts.js');
+  const draft = {
+    id: 'draft-1',
+    htmlBody: '<img src="cid:ii_abc123"><img src="https://cdn.example.test/a.png"><img src="https://cdn.example.test/a.png"><img src="https://cdn.example.test/b%20c.png">',
+    attachments: [
+      { index: 0, filename: 'photo.png', contentId: 'ii_abc123' },
+      { index: 1, filename: 'mine.png', contentId: 'x@inline.amail', content: PNG_B64 },
+    ],
+  };
+  const issuer = {
+    canIssueTokens: true,
+    issueToken: (messageId, url) => `r:${messageId}:${url}`,
+    issueAttachmentToken: (messageId, index) => `a:${messageId}:${index}`,
+  };
+  const ready = draftForComposer(draft, issuer);
+  assert.equal(ready.htmlBody, draft.htmlBody, 'the body that gets saved and sent is not rewritten');
+  assert.equal(ready.attachments[0].displayUrl, `/api/content/attachment?token=${encodeURIComponent('a:draft-1:0')}`);
+  assert.equal(ready.attachments[1].displayUrl, undefined, 'bytes aMail already holds need no URL');
+  assert.deepEqual(ready.remoteImages, {
+    'https://cdn.example.test/a.png': `/api/content/remote?token=${encodeURIComponent('r:draft-1:https://cdn.example.test/a.png')}`,
+    'https://cdn.example.test/b%20c.png': `/api/content/remote?token=${encodeURIComponent('r:draft-1:https://cdn.example.test/b%20c.png')}`,
+  });
+  assert.equal(draftForComposer(draft, { canIssueTokens: false }), draft);
+});

@@ -29,3 +29,25 @@ test('runtime server modules do not import from src/ (Docker copies only server/
   }
   assert.deepEqual(offenders, []);
 });
+
+// The search worker is started per pool slot and killed at its deadline. An
+// HTML parser in its import graph slows every start, and on a slow machine a
+// worker still loading when it is killed takes the process down with it.
+test('the search worker does not load HTML parsers', () => {
+  const seen = new Set();
+  const external = new Map();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(/^\s*import\s+(?:[^'"]*?from\s+)?['"]([^'"]+)['"]/gm)) {
+      const spec = match[1];
+      if (spec.startsWith('.')) visit(join(dirname(file), spec));
+      else if (!spec.startsWith('node:')) external.set(spec, file.slice(serverRoot.length + 1));
+    }
+  };
+  visit(join(serverRoot, 'services', 'search-read-worker.js'));
+  for (const heavy of ['cheerio', 'sanitize-html', 'mailparser', 'nodemailer', 'imapflow']) {
+    assert.equal(external.get(heavy), undefined, `${heavy} is imported by ${external.get(heavy)}`);
+  }
+});

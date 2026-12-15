@@ -1,10 +1,16 @@
 import { ValidationError } from '../errors.js';
 
+// Keep this module free of HTML parsers: the search worker loads it through
+// inbox.js, and a heavy import there slows every worker start.
+
 // Gmail refuses a message over 25 MB, counted after base64 (about 4/3 of the
 // file plus line breaks). 15 MiB of files is about 21 MB encoded, which leaves
 // room for the body and headers.
 export const MAX_COMPOSE_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_COMPOSE_ATTACHMENT_COUNT = 8;
+// Pictures shown inside the message body. They travel as inline parts and are
+// counted apart from the files a person attaches, but share the byte budget.
+export const MAX_COMPOSE_INLINE_IMAGE_COUNT = 24;
 export const MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES = 15 * 1024 * 1024;
 export const COMPOSE_ATTACHMENT_LIMIT_LABEL = '15 MB';
 
@@ -39,20 +45,32 @@ function decodeBase64Content(value) {
   }
 }
 
+const CONTENT_ID = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+(?:@[A-Za-z0-9.-]+)?$/;
+
+/** A Content-ID without its angle brackets, or null when it is not safe to put in a header or a cid: URL. */
+export function safeContentId(value) {
+  const id = String(value ?? '').trim().replace(/^<|>$/g, '');
+  return id && id.length <= 200 && CONTENT_ID.test(id) ? id : null;
+}
+
 export function publicAttachmentMeta(attachment, index = 0) {
   return {
     index: Number.isInteger(attachment?.index) ? attachment.index : index,
     filename: asciiFilename(attachment?.filename || attachment?.name),
     contentType: safeAttachmentType(attachment?.contentType || attachment?.type),
     size: Number(attachment?.size) || 0,
-    contentId: attachment?.contentId || attachment?.cid || null,
+    contentId: safeContentId(attachment?.contentId || attachment?.cid),
   };
 }
 
 function assertAttachmentList(raw) {
   if (!Array.isArray(raw)) throw new ValidationError('Attachments must be an array.');
-  if (raw.length > MAX_COMPOSE_ATTACHMENT_COUNT) {
+  const inline = raw.filter((item) => safeContentId(item?.contentId || item?.cid)).length;
+  if (raw.length - inline > MAX_COMPOSE_ATTACHMENT_COUNT) {
     throw new ValidationError(`Attach at most ${MAX_COMPOSE_ATTACHMENT_COUNT} files.`);
+  }
+  if (inline > MAX_COMPOSE_INLINE_IMAGE_COUNT) {
+    throw new ValidationError(`A message can hold at most ${MAX_COMPOSE_INLINE_IMAGE_COUNT} inline images.`);
   }
 }
 
@@ -63,7 +81,8 @@ function contentBuffer(item) {
 function attachmentRecord({ index, filename, contentType, size, content, contentId }) {
   const record = { index, filename, contentType, size };
   if (content) record.content = content;
-  if (contentId) record.contentId = contentId;
+  const cid = safeContentId(contentId);
+  if (cid) record.contentId = cid;
   return record;
 }
 
@@ -168,13 +187,25 @@ export function mergeDraftAttachments(incoming, existing = []) {
   });
 }
 
-export function mailerAttachments(attachments = []) {
-  return attachments.map((attachment) => ({
-    filename: attachment.filename,
-    contentType: attachment.contentType,
-    content: Buffer.from(attachment.content, 'base64'),
-    contentDisposition: 'attachment',
-  }));
+/**
+ * Nodemailer attachment list. A file whose Content-ID the body shows becomes
+ * an inline part (multipart/related), which is what makes the picture appear
+ * in the text for the recipient; every other file is a plain attachment.
+ * `shownContentIds` comes from referencedContentIds(html) in inline-images.js.
+ */
+export function mailerAttachments(attachments = [], { shownContentIds = null } = {}) {
+  const shown = shownContentIds instanceof Set ? shownContentIds : new Set();
+  return attachments.map((attachment) => {
+    const cid = safeContentId(attachment.contentId);
+    const inline = Boolean(cid && shown.has(cid.toLowerCase()));
+    return {
+      filename: attachment.filename,
+      contentType: attachment.contentType,
+      content: Buffer.from(attachment.content, 'base64'),
+      contentDisposition: inline ? 'inline' : 'attachment',
+      ...(inline ? { cid } : {}),
+    };
+  });
 }
 
 export function storedAttachmentRecords(attachments = []) {
@@ -184,6 +215,7 @@ export function storedAttachmentRecords(attachments = []) {
     contentType: attachment.contentType,
     size: attachment.size,
     content: attachment.content,
+    ...(safeContentId(attachment.contentId) ? { contentId: safeContentId(attachment.contentId) } : {}),
   }));
 }
 

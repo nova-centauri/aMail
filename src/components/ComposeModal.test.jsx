@@ -347,4 +347,153 @@ describe('ComposeModal', () => {
       expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
     });
   });
+
+  describe('pictures in the message', () => {
+    const props = { account, accounts: [account], contacts, isDemo: true, onClose: vi.fn(), onDraftSaved: vi.fn(), onDraftRemoved: vi.fn() };
+    const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAA=';
+    const pngFile = (name = 'image.png') => new File([Uint8Array.from(atob(PNG), (char) => char.charCodeAt(0))], name, { type: 'image/png' });
+    const pasteFiles = (target, files, html = '') => {
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      event.clipboardData = { files, getData: (type) => (type === 'text/html' ? html : '') };
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    it('puts a pasted screenshot in the text and sends it as an inline file', async () => {
+      const user = userEvent.setup();
+      const onSent = vi.fn();
+      render(<ComposeModal {...props} onSent={onSent} initialReply={{ to: 'maya@studio.com', subject: 'Proof' }} />);
+      const body = screen.getByRole('textbox', { name: 'Message body' });
+      await user.click(body);
+      await user.type(body, 'Here it is');
+      let event;
+      await act(async () => { event = pasteFiles(body, [pngFile()]); });
+      expect(event.defaultPrevented).toBe(true);
+      const image = await waitFor(() => {
+        const found = body.querySelector('img[data-cid]');
+        expect(found).not.toBeNull();
+        return found;
+      });
+      expect(image.getAttribute('src')).toMatch(/^(blob:|data:image\/png)/);
+      expect(screen.queryByLabelText('Attachments')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+      const [payload] = onSent.mock.calls[0];
+      expect(payload.attachments).toHaveLength(1);
+      const [file] = payload.attachments;
+      expect(file).toMatchObject({ filename: 'pasted-image.png', contentType: 'image/png', content: PNG });
+      expect(file.contentId).toMatch(/@inline\.amail$/);
+      expect(file.inline).toBeUndefined();
+      expect(payload.htmlBody).toContain(`src="cid:${file.contentId}"`);
+      expect(payload.htmlBody).not.toMatch(/blob:|data:image|data-cid/);
+      expect(payload.htmlBody).toContain('Here it is');
+    });
+
+    it('prefers the table when a spreadsheet copies cells with a picture of them', async () => {
+      render(<ComposeModal {...props} onSent={vi.fn()} initialReply={{ to: 'maya@studio.com' }} />);
+      const body = screen.getByRole('textbox', { name: 'Message body' });
+      await act(async () => { pasteFiles(body, [pngFile()], '<table><tr><td>Qty</td><td>4</td></tr></table>'); });
+      expect(body.querySelector('img')).toBeNull();
+    });
+
+    it('refuses a picture type mail clients do not show', async () => {
+      render(<ComposeModal {...props} onSent={vi.fn()} initialReply={{ to: 'maya@studio.com' }} />);
+      const body = screen.getByRole('textbox', { name: 'Message body' });
+      await act(async () => { pasteFiles(body, [new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' })]); });
+      expect(await screen.findByRole('alert')).toHaveTextContent(/PNG, JPEG, GIF or WebP/);
+      expect(body.querySelector('img')).toBeNull();
+    });
+
+    it('reopens a draft with its pictures, keeps them out of the attachment list, and saves them back by cid', async () => {
+      const user = userEvent.setup();
+      const onDraftSaved = vi.fn();
+      render(
+        <ComposeModal
+          {...props}
+          onSent={vi.fn()}
+          onDraftSaved={onDraftSaved}
+          loadRemoteImages
+          initialReply={{
+            mode: 'draft',
+            draftId: 'd1',
+            to: 'maya@studio.com',
+            subject: 'Catalogue',
+            htmlBody: '<p>Cover and logo</p><img src="cid:cover@inline.amail" alt="Cover"><img src="https://cdn.example.test/logo.png" alt="Logo">',
+            attachments: [
+              { index: 0, filename: 'cover.png', contentType: 'image/png', size: 22, content: PNG, contentId: 'cover@inline.amail' },
+              { index: 1, filename: 'prices.pdf', contentType: 'application/pdf', size: 3, content: 'cGRm' },
+            ],
+            remoteImages: { 'https://cdn.example.test/logo.png': '/api/content/remote?token=relay-1' },
+          }}
+        />,
+      );
+      const body = screen.getByRole('textbox', { name: 'Message body' });
+      const [cover, logo] = body.querySelectorAll('img');
+      expect(cover.getAttribute('data-cid')).toBe('cover@inline.amail');
+      expect(cover.getAttribute('src')).toMatch(/^(blob:|data:image\/png)/);
+      expect(logo.getAttribute('src')).toBe('/api/content/remote?token=relay-1');
+      const files = screen.getByLabelText('Attachments');
+      expect(files).toHaveTextContent('prices.pdf');
+      expect(files).not.toHaveTextContent('cover.png');
+
+      await user.click(screen.getByRole('button', { name: 'Save draft' }));
+      await waitFor(() => expect(onDraftSaved).toHaveBeenCalledTimes(1));
+      const [draft] = onDraftSaved.mock.calls[0];
+      expect(draft.htmlBody).toContain('src="cid:cover@inline.amail"');
+      expect(draft.htmlBody).toContain('src="https://cdn.example.test/logo.png"');
+      expect(draft.htmlBody).not.toMatch(/token=|blob:|data-/);
+      expect(draft.attachments.map((item) => item.filename)).toEqual(['cover.png', 'prices.pdf']);
+    });
+
+    it('leaves remote pictures unloaded unless images load automatically, and still sends them', async () => {
+      const user = userEvent.setup();
+      const onSent = vi.fn();
+      render(<ComposeModal {...props} onSent={onSent} initialReply={{ to: 'maya@studio.com', htmlBody: '<p>Hi</p><img src="https://cdn.example.test/logo.png">', remoteImages: { 'https://cdn.example.test/logo.png': '/api/content/remote?token=relay-1' } }} />);
+      const image = screen.getByRole('textbox', { name: 'Message body' }).querySelector('img');
+      expect(image.hasAttribute('src')).toBe(false);
+      expect(image).toHaveAttribute('alt', 'Image not loaded');
+      await user.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+      expect(onSent.mock.calls[0][0].htmlBody).toBe('<p>Hi</p><img src="https://cdn.example.test/logo.png">');
+    });
+
+    describe('quoted mail', () => {
+      const quoted = '<div><br></div><blockquote><img data-cid="logo@sender.example" src="/api/content/attachment?token=old" alt="Logo"></blockquote>';
+      const reply = { mode: 'reply', to: 'maya@studio.com', subject: 'Re: Proofs', htmlBody: quoted, quotedMessageId: 'm-7' };
+      const pngResponse = () => ({
+        ok: true,
+        headers: { get: () => 'image/png' },
+        arrayBuffer: async () => Uint8Array.from(atob(PNG), (char) => char.charCodeAt(0)).buffer,
+      });
+      afterEach(() => { vi.unstubAllGlobals(); api.mockReset(); });
+
+      it('asks for a new preview address when the old one has expired, then sends the picture inline', async () => {
+        const user = userEvent.setup();
+        const fetchMock = vi.fn(async (url) => (String(url).includes('token=old') ? { ok: false, status: 410 } : pngResponse()));
+        vi.stubGlobal('fetch', fetchMock);
+        api.mockImplementation(async (route) => {
+          if (route === '/messages/m-7/remote-content') return { htmlBody: '<img data-cid="logo@sender.example" src="/api/content/attachment?token=new">' };
+          return { message: { id: 'sent-1' } };
+        });
+        const onSent = vi.fn();
+        render(<ComposeModal {...props} isDemo={false} onSent={onSent} initialReply={reply} />);
+        await user.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/content/attachment?token=old', '/api/content/attachment?token=new']);
+        const [payload] = onSent.mock.calls[0];
+        expect(payload.attachments).toEqual([{ filename: 'image-2.png', contentType: 'image/png', size: expect.any(Number), content: PNG, contentId: 'logo@sender.example' }]);
+        expect(payload.htmlBody).toContain('src="cid:logo@sender.example"');
+        expect(payload.htmlBody).not.toMatch(/token=/);
+        expect(screen.queryByText(/could not be copied/)).not.toBeInTheDocument();
+      });
+
+      it('says so when a quoted picture cannot be copied', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 410 })));
+        api.mockRejectedValue(new Error('offline'));
+        render(<ComposeModal {...props} isDemo={false} onSent={vi.fn()} initialReply={reply} />);
+        expect(await screen.findByText(/A picture from the quoted message could not be copied and will not be sent/)).toBeInTheDocument();
+      });
+    });
+  });
 });

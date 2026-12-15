@@ -23,6 +23,7 @@ import { sanitizeComposeHtml } from '../utils/signature.js';
 import { stringify } from '../db.js';
 import { legacyDraftSummary, prepareDraft, providerDraft } from './drafts.js';
 import { createDraftAttachmentFetcher, resolveAttachmentReferences } from './attachment-fetch.js';
+import { inlineDataImages, referencedContentIds } from './inline-images.js';
 import { scrubLogText } from '../logging.js';
 import {
   attachmentContentBuffer,
@@ -3285,7 +3286,7 @@ export function createMailService({
     // Check the file count with the URLs included before downloading any.
     const urlCount = ['attachments', 'addAttachments']
       .reduce((sum, key) => sum + (Array.isArray(input?.[key]) ? input[key].filter((item) => item?.url).length : 0), 0);
-    if (urlCount && firstPlan.attachments.length + urlCount > MAX_COMPOSE_ATTACHMENT_COUNT) {
+    if (urlCount && firstPlan.attachments.filter((item) => !item.contentId).length + urlCount > MAX_COMPOSE_ATTACHMENT_COUNT) {
       throw new ValidationError(`Attach at most ${MAX_COMPOSE_ATTACHMENT_COUNT} files.`);
     }
     const resolved = await resolveAttachmentReferences(input, draftAttachmentFetcher);
@@ -3314,7 +3315,7 @@ export function createMailService({
       inReplyTo: plan.inReplyTo || undefined,
       references: plan.references.length ? plan.references.join(' ') : undefined,
       headers: { 'X-Mailer': 'aMail' },
-      attachments: attachments.length ? mailerAttachments(attachments) : undefined,
+      attachments: attachments.length ? mailerAttachments(attachments, { shownContentIds: referencedContentIds(plan.htmlBody) }) : undefined,
     });
     const rawMessage = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw || ''));
     if (!rawMessage.length) throw new Error('RFC822 compilation produced an empty draft.');
@@ -3483,21 +3484,31 @@ export function createMailService({
       throw new ValidationError('Subject must be a single line no longer than 998 characters.');
     }
     const references = [...new Set([...(parent?.references || []), parent?.messageId].filter(Boolean))];
-    const rawHtmlBody = String(input.htmlBody || '');
     const rawTextBody = String(input.textBody || '');
+    // Pictures pasted into the body arrive as data: URLs. Recipients' clients
+    // (Gmail among them) do not show those, so each becomes an inline part
+    // the body points at by Content-ID. Done first: the size limit below is
+    // on the text of the message, not on the pictures in it.
+    const pasted = Array.isArray(input.attachments) || input.attachments == null
+      ? inlineDataImages(input.htmlBody, input.attachments ?? [])
+      : { html: String(input.htmlBody || ''), attachments: input.attachments };
+    const rawHtmlBody = String(pasted.html || '');
     if (rawHtmlBody.length > 1_000_000 || rawTextBody.length > 1_000_000) {
       throw new ValidationError('Message bodies must each be no longer than 1,000,000 characters.');
     }
     const htmlBody = sanitizeComposeHtml(rawHtmlBody);
-    const signed = appendSignature({
+    const signedWithData = appendSignature({
       html: htmlBody,
       text: rawTextBody || textSnippet(htmlBody || rawHtmlBody),
       signature: account.signature,
       includeSignature: input.includeSignature !== false,
     });
+    // Second pass for a logo embedded in the signature that was just added.
+    const withSignature = inlineDataImages(signedWithData.html, pasted.attachments);
+    const signed = { ...signedWithData, html: withSignature.html };
     const messageId = createMessageId(account);
     const sentAt = new Date();
-    const attachments = normalizeComposeAttachments(input.attachments);
+    const attachments = normalizeComposeAttachments(withSignature.attachments);
     const envelope = {
       from: account.email,
       to: [...to, ...cc, ...bcc].map((recipient) => recipient.email),
@@ -3517,7 +3528,7 @@ export function createMailService({
       inReplyTo: parent?.messageId || input.inReplyTo || undefined,
       references: references.length ? references.join(' ') : undefined,
       headers: { 'X-Mailer': 'aMail' },
-      attachments: attachments.length ? mailerAttachments(attachments) : undefined,
+      attachments: attachments.length ? mailerAttachments(attachments, { shownContentIds: referencedContentIds(signed.html) }) : undefined,
     };
     let transport;
     let rawMessage;

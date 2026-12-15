@@ -1,5 +1,7 @@
 import { NotFoundError, ValidationError } from '../errors.js';
 import { mergeDraftAttachments, normalizeComposeAttachments } from './compose-attachments.js';
+import { inlineDataImages } from './inline-images.js';
+import { displayHtmlToComposeHtml, remoteImageUrls } from './message-html.js';
 import { sanitizeComposeHtml } from '../utils/signature.js';
 
 /*
@@ -42,14 +44,34 @@ export function providerDraft(repos, id) {
     cc: message.cc || [],
     bcc: message.bcc || [],
     subject: message.subject === '(no subject)' ? '' : (message.subject || ''),
-    // The display copy in htmlBody has styles and remote images stripped, so
-    // prefer the editable HTML aMail kept when it wrote this draft.
-    htmlBody: repos.messages.composeHtml?.(message.id) ?? (message.htmlBody || ''),
+    // The display copy in htmlBody has styles stripped and images made inert,
+    // so prefer the editable HTML aMail kept when it wrote this draft. A draft
+    // from another client only has the display copy; give its images their
+    // sources back so they survive being opened and saved here.
+    htmlBody: repos.messages.composeHtml?.(message.id) ?? displayHtmlToComposeHtml(message.htmlBody || ''),
     textBody: message.textBody || '',
     attachments: rawAttachments(repos, message),
     updatedAt: message.receivedAt || message.sentAt || message.updatedAt,
     createdAt: message.createdAt || message.receivedAt || message.sentAt,
   };
+}
+
+/**
+ * What the composer needs to show a draft's pictures: a short-lived URL for
+ * each file whose bytes are only on the mail server, and a relay URL for each
+ * remote image in the body. The body itself keeps its cid: and http(s)
+ * sources, which is what gets saved and sent.
+ */
+export function draftForComposer(draft, remoteContent) {
+  if (!draft || !remoteContent?.canIssueTokens) return draft;
+  const attachments = (draft.attachments || []).map((attachment, index) => {
+    if (attachment.content || !remoteContent.issueAttachmentToken) return attachment;
+    const resolvedIndex = Number.isInteger(attachment.index) ? attachment.index : index;
+    return { ...attachment, displayUrl: `/api/content/attachment?token=${encodeURIComponent(remoteContent.issueAttachmentToken(draft.id, resolvedIndex))}` };
+  });
+  const remoteImages = Object.fromEntries(remoteImageUrls(draft.htmlBody).slice(0, 100)
+    .map((url) => [url, `/api/content/remote?token=${encodeURIComponent(remoteContent.issueToken(draft.id, url))}`]));
+  return { ...draft, attachments, remoteImages };
 }
 
 function draftRecipients(value, field) {
@@ -140,6 +162,12 @@ export function prepareDraft(repos, input = {}, id = null) {
   if (input.addAttachments?.length && input.addAttachments.some((item) => !(item?.content || item?.data))) {
     throw new ValidationError('Each file in addAttachments needs content (base64) or url.');
   }
+  // Pictures pasted into the body arrive as data: URLs. They are stored as
+  // inline parts so the draft shows them in every client and the saved HTML
+  // stays small. Done before sanitizing, which drops large data: images.
+  const inlined = incomingAttachments == null || Array.isArray(incomingAttachments)
+    ? inlineDataImages(input.htmlBody ?? existing?.htmlBody, incomingAttachments ?? [])
+    : { html: input.htmlBody ?? existing?.htmlBody, attachments: incomingAttachments };
   return {
     legacy,
     server,
@@ -151,12 +179,12 @@ export function prepareDraft(repos, input = {}, id = null) {
     cc: draftRecipients(input.cc ?? existing?.cc ?? [], 'Cc'),
     bcc: draftRecipients(input.bcc ?? existing?.bcc ?? [], 'Bcc'),
     subject: String(input.subject ?? existing?.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 998),
-    htmlBody: sanitizeComposeHtml(input.htmlBody ?? existing?.htmlBody).slice(0, 1_000_000),
+    htmlBody: sanitizeComposeHtml(inlined.html).slice(0, 1_000_000),
     textBody: String(input.textBody ?? existing?.textBody ?? '').slice(0, 1_000_000),
     attachments: existing
-      ? mergeDraftAttachments(incomingAttachments, existing.attachments)
-      : normalizeComposeAttachments(incomingAttachments),
-    incomingAttachments,
+      ? mergeDraftAttachments(inlined.attachments, existing.attachments)
+      : normalizeComposeAttachments(inlined.attachments),
+    incomingAttachments: inlined.attachments,
   };
 }
 

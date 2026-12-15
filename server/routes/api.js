@@ -24,7 +24,7 @@ import {
   discoverAccountProvider,
   mailProviderCatalog,
 } from '../utils/mail.js';
-import { providerDraft } from '../services/drafts.js';
+import { draftForComposer, providerDraft } from '../services/drafts.js';
 import { AppError, ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../errors.js';
 import { accessGate, createAuthenticator } from '../middleware/auth.js';
 import { registerKeyslotManagement, registerKeyslotProvisioning } from './keyslots.js';
@@ -788,9 +788,10 @@ export function registerApi(app, { config, repos, mailService, remoteContent, pa
     response.json(result);
   });
   router.get('/drafts/:id', (request, response) => {
-    const draft = repos.drafts.get(request.params.id) || providerDraft(repos, request.params.id);
+    const legacy = repos.drafts.get(request.params.id);
+    const draft = legacy || providerDraft(repos, request.params.id);
     if (!draft) throw new NotFoundError('Draft not found.');
-    response.json({ draft });
+    response.json({ draft: legacy ? draft : draftForComposer(draft, remoteContent) });
   });
   router.patch('/drafts/:id', async (request, response) => {
     const { draft, created, server } = await requireDraftService().saveDraft(request.body || {}, request.params.id);

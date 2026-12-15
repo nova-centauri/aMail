@@ -34,6 +34,11 @@ export function SignatureEditor({
   placeholder,
   ariaLabel,
   autoFocus = false,
+  // Compose only. Given a picture file, stores it with the message and returns
+  // { src, cid, width } for the <img>, or null when it was refused. Without
+  // it, pictures are embedded as small data: URLs (signatures).
+  onInsertImage,
+  imageAccept = 'image/png,image/jpeg,image/gif,image/webp',
 }) {
   const isCompose = variant === 'compose';
   const visualLabel = ariaLabel || (isCompose ? 'Message body' : 'Signature');
@@ -171,10 +176,50 @@ export function SignatureEditor({
     }
   };
 
+  // execCommand keeps the browser's undo stack; the Range fallback covers
+  // environments without it and a caret that is not in the editor.
+  const insertHtmlAtCaret = (html) => {
+    restoreSelection();
+    if (runCommand('insertHTML', html)) return;
+    const editor = visualRef.current;
+    if (!editor) return;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    if (range && editor.contains(range.commonAncestorContainer)) {
+      range.deleteContents();
+      range.insertNode(template.content);
+      range.collapse(false);
+    } else {
+      editor.append(template.content);
+    }
+  };
+
+  const escapeAttribute = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  const insertImageFiles = async (files) => {
+    for (const file of files) {
+      const inserted = await onInsertImage(file);
+      if (!inserted?.src) continue;
+      const width = Number(inserted.width) > 0 ? ` width="${Math.round(inserted.width)}"` : '';
+      insertHtmlAtCaret(`<img src="${escapeAttribute(inserted.src)}" data-cid="${escapeAttribute(inserted.cid)}" alt="${escapeAttribute(inserted.alt || '')}"${width}>`);
+      handleVisualInput();
+      rememberSelection();
+    }
+  };
+
+  const imageFilesFrom = (transfer) => [...(transfer?.files || [])].filter((file) => /^image\//i.test(file.type || ''));
+
   const chooseImage = async (event) => {
-    const file = event.target.files?.[0];
+    const chosen = [...(event.target.files || [])];
+    const file = chosen[0];
     event.target.value = '';
     if (!file) return;
+    if (onInsertImage) {
+      await insertImageFiles(chosen);
+      return;
+    }
     if (!/^image\/(png|jpeg|gif|webp)$/i.test(file.type)) {
       setError('Choose a PNG, JPEG, GIF, or WebP image.');
       return;
@@ -195,11 +240,31 @@ export function SignatureEditor({
 
   const handleVisualPaste = (event) => {
     const html = event.clipboardData?.getData('text/html');
+    const pictures = onInsertImage ? imageFilesFrom(event.clipboardData) : [];
+    // A screenshot or a copied picture arrives as a file, sometimes with a
+    // bare <img> beside it. Spreadsheets also add a picture of the cells they
+    // copy; there the HTML has text and is what the person wants.
+    if (pictures.length && !(html && extractHtmlDocumentBody(html).replace(/<[^>]*>/g, '').trim())) {
+      event.preventDefault();
+      rememberSelection();
+      void insertImageFiles(pictures);
+      return;
+    }
     if (!html) return;
     event.preventDefault();
-    const cleaned = sanitizeSignatureHtml(extractHtmlDocumentBody(html));
+    const cleaned = sanitizeSignatureHtml(extractHtmlDocumentBody(html), { compose: isCompose });
     runCommand('insertHTML', cleaned || event.clipboardData.getData('text/plain') || '');
     handleVisualInput();
+  };
+
+  const handleVisualDrop = (event) => {
+    const pictures = onInsertImage ? imageFilesFrom(event.dataTransfer) : [];
+    if (!pictures.length) return;
+    event.preventDefault();
+    const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (range && visualRef.current?.contains(range.startContainer)) savedRange.current = range;
+    else rememberSelection();
+    void insertImageFiles(pictures);
   };
 
   const pasteHtml = async () => {
@@ -287,6 +352,8 @@ export function SignatureEditor({
           data-placeholder={placeholderText}
           onInput={handleVisualInput}
           onPaste={handleVisualPaste}
+          onDrop={onInsertImage ? handleVisualDrop : undefined}
+          onDragOver={onInsertImage ? (event) => { if ([...(event.dataTransfer?.types || [])].includes('Files')) event.preventDefault(); } : undefined}
           onMouseUp={rememberSelection}
           onKeyUp={rememberSelection}
         />
@@ -321,7 +388,7 @@ export function SignatureEditor({
         </div>
       )}
       <input ref={htmlFileRef} type="file" accept=".html,.htm,text/html,application/xhtml+xml" hidden aria-label={htmlInputLabel} onChange={(event) => void chooseHtmlFile(event)} />
-      <input ref={imageFileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden aria-label={imageInputLabel} onChange={(event) => void chooseImage(event)} />
+      <input ref={imageFileRef} type="file" accept={imageAccept} multiple={Boolean(onInsertImage)} hidden aria-label={imageInputLabel} onChange={(event) => void chooseImage(event)} />
       {error && <p className="signature-editor-error" role="alert">{error}</p>}
       {!isCompose && <p className="signature-editor-hint">Upload an HTML file, paste HTML, or edit visually. Scripts and tracking markup are removed before the signature is saved or sent.</p>}
     </div>

@@ -137,6 +137,44 @@ export function hydrateRemoteContent(html, { issueToken }) {
   return { html: $.root().html() || '', remoteImageCount: count };
 }
 
+const PLACEHOLDER_ALT = new Set(['Remote image blocked', 'Tracking image blocked', 'Inline image', 'Inline image unavailable']);
+
+/**
+ * Turn the stored display copy of a message back into HTML that can be edited
+ * and sent: inert image placeholders get their `cid:` or http(s) source back.
+ * Used for drafts written by another mail client, whose only local copy is
+ * the display one; without this their pictures were lost on the next save.
+ */
+export function displayHtmlToComposeHtml(html) {
+  const source = String(html || '');
+  if (!/<img\b/i.test(source)) return source;
+  const $ = loadHtml(source, null, false);
+  $('img').each((_, image) => {
+    const element = $(image);
+    const cid = element.attr('data-cid');
+    const remote = element.attr('data-remote-url');
+    if (cid) element.attr('src', `cid:${cid}`);
+    else if (remote && isHttpUrl(remote)) element.attr('src', remote);
+    for (const name of ['data-cid', 'data-remote-url', 'data-remote-blocked', 'data-remote-content', 'loading', 'referrerpolicy']) {
+      element.removeAttr(name);
+    }
+    if (PLACEHOLDER_ALT.has(element.attr('alt'))) element.removeAttr('alt');
+  });
+  return $.root().html() || '';
+}
+
+/** The http(s) images an HTML body shows, in order, without repeats. */
+export function remoteImageUrls(html) {
+  const source = String(html || '');
+  if (!/<img\b/i.test(source)) return [];
+  const urls = new Set();
+  loadHtml(source, null, false)('img[src]').each((_, image) => {
+    const src = String(image.attribs?.src || '').trim();
+    if (isHttpUrl(src)) urls.add(src);
+  });
+  return [...urls];
+}
+
 function normalizeCid(value) {
   return String(value || '').replace(/^<|>$/g, '').toLowerCase();
 }

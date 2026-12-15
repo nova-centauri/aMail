@@ -788,3 +788,42 @@ test('MCP sync_mail returns queued before any IMAP work', async (t) => {
   });
   assert.equal(JSON.parse(poll.body.result.content[0].text).job.jobId, 'sync_1_test');
 });
+
+test('send_message passes a file\'s contentId through, so a cid: picture is sent inline', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amail-mcp-inline-'));
+  const token = 'test-inline-access-token';
+  const config = { dataDir, dbPath: path.join(dataDir, 'mail.sqlite'), credentialKey: Buffer.alloc(32, 7), accessToken: token, syncTimeoutMs: 5_000 };
+  const repos = createRepositories(createDatabase(config));
+  const received = [];
+  const mailService = { async sendMessage(input) { received.push(input); return { id: 'sent-1' }; } };
+  const app = express();
+  app.use(express.json());
+  registerMcp(app, { config, repos, mailService });
+  app.use(errorHandler({ error() {} }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    repos.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const content = Buffer.from('png bytes').toString('base64');
+  const result = await mcpRpc(origin, {
+    token,
+    method: 'tools/call',
+    params: {
+      name: 'send_message',
+      arguments: {
+        accountId: 'acc-1',
+        to: ['reviewer@example.test'],
+        subject: 'Proof',
+        htmlBody: '<p>Proof</p><img src="cid:proof@inline.amail">',
+        attachments: [{ filename: 'proof.png', contentType: 'image/png', content, contentId: 'proof@inline.amail' }],
+      },
+    },
+  });
+  assert.notEqual(result.body.result.isError, true);
+  assert.deepEqual(received[0].attachments, [{ filename: 'proof.png', contentType: 'image/png', content, contentId: 'proof@inline.amail' }]);
+});

@@ -2,7 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { formatAttachmentSize } from '../mail/dates.js';
 import { parseRecipientList } from '../mail/people.js';
-import { editorHtmlToStored, htmlToPlainText, signaturePreviewHtml, storedComposeToEditorHtml } from '../mail/signature.js';
+import {
+  attachmentObjectUrl,
+  bytesToBase64,
+  COMPOSE_IMAGE_TYPES,
+  findInlineAttachment,
+  inlineImageFromFile,
+  liveAttachments,
+  isComposeImageFile,
+  markInlineAttachments,
+  pendingQuotedImages,
+  prepareComposeHtml,
+  serializeComposeHtml,
+} from '../mail/compose-images.js';
+import { editorHtmlToStored, htmlToPlainText, looksLikeHtml, signaturePreviewHtml, storedComposeToEditorHtml } from '../mail/signature.js';
 import { readUiPrefs, writeUiPrefs } from '../storage.js';
 import { Icon } from './Icon.jsx';
 import { IconButton } from './ui.jsx';
@@ -14,6 +27,23 @@ import { SignatureEditor } from './SignatureEditor.jsx';
 export const MAX_COMPOSE_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 export const MAX_COMPOSE_ATTACHMENT_COUNT = 8;
 export const MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES = 15 * 1024 * 1024;
+export const MAX_COMPOSE_INLINE_IMAGE_COUNT = 24;
+// A photo straight off a phone is thousands of pixels wide. It is sent whole,
+// but shown at a width that fits a message, as other mail clients do.
+const INLINE_IMAGE_DISPLAY_WIDTH = 640;
+
+async function naturalImageWidth(src) {
+  if (typeof Image === 'undefined') return 0;
+  const probe = new Image();
+  if (typeof probe.decode !== 'function') return 0;
+  probe.src = src;
+  try {
+    await probe.decode();
+    return probe.naturalWidth || 0;
+  } catch {
+    return 0;
+  }
+}
 
 async function readFileAsAttachment(file) {
   const buffer = await file.arrayBuffer();
@@ -38,19 +68,42 @@ function initialExpanded(initialReply) {
   return readUiPrefs().composeExpanded !== false;
 }
 
-function initialHtmlBody(initialReply) {
-  if (initialReply?.htmlBody) return storedComposeToEditorHtml(initialReply.htmlBody);
-  if (initialReply?.body) return storedComposeToEditorHtml(initialReply.body);
-  return '';
+function sourceHtml(initialReply) {
+  return initialReply?.htmlBody || initialReply?.body || '';
 }
 
-export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose, onSent, onDraftSaved, onDraftRemoved, initialReply, closing = false }) {
+function initialAttachments(initialReply) {
+  return markInlineAttachments(sourceHtml(initialReply), initialReply?.attachments || []);
+}
+
+/** The body as the editor shows it: sanitized, with every picture given an address the page may load. */
+function initialHtmlBody(initialReply, { attachments, loadRemote, urlFor }) {
+  const raw = sourceHtml(initialReply);
+  if (!raw) return '';
+  if (!looksLikeHtml(raw)) return storedComposeToEditorHtml(raw);
+  return storedComposeToEditorHtml(prepareComposeHtml(raw, {
+    attachments,
+    remoteImages: initialReply?.remoteImages || {},
+    loadRemote,
+    urlFor,
+  }));
+}
+
+export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose, onSent, onDraftSaved, onDraftRemoved, initialReply, closing = false, loadRemoteImages = false }) {
   const [to, setTo] = useState(() => parseRecipientList(initialReply?.to || ''));
   const [cc, setCc] = useState(() => parseRecipientList(initialReply?.cc || ''));
   const [bcc, setBcc] = useState(() => parseRecipientList(initialReply?.bcc || ''));
   const [subject, setSubject] = useState(initialReply?.subject || '');
-  const [htmlBody, setHtmlBody] = useState(() => initialHtmlBody(initialReply));
-  const [attachments, setAttachments] = useState(initialReply?.attachments || []);
+  // Browser addresses for pictures whose bytes are in hand, by Content-ID.
+  const imageUrlsRef = useRef(new Map());
+  const urlFor = (attachment) => {
+    const key = String(attachment?.contentId || '').toLowerCase();
+    if (!key || !attachment.content) return '';
+    if (!imageUrlsRef.current.has(key)) imageUrlsRef.current.set(key, attachmentObjectUrl(attachment));
+    return imageUrlsRef.current.get(key);
+  };
+  const [attachments, setAttachments] = useState(() => initialAttachments(initialReply));
+  const [htmlBody, setHtmlBody] = useState(() => initialHtmlBody(initialReply, { attachments: initialAttachments(initialReply), loadRemote: loadRemoteImages, urlFor }));
   const [extraFields, setExtraFields] = useState(Boolean(initialReply?.cc || initialReply?.bcc));
   const [isMinimized, setIsMinimized] = useState(false);
   const [isExpanded, setIsExpanded] = useState(() => initialExpanded(initialReply));
@@ -88,17 +141,84 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
   }, [account?.id, accounts, initialReply?.accountId]);
   useEffect(() => {
     if (!initialReply || !pristineRef.current) return;
-    const nextHtml = initialHtmlBody(initialReply);
+    const nextAttachments = initialAttachments(initialReply);
+    const nextHtml = initialHtmlBody(initialReply, { attachments: nextAttachments, loadRemote: loadRemoteImages, urlFor });
     setTo(parseRecipientList(initialReply.to || ''));
     setCc(parseRecipientList(initialReply.cc || ''));
     setBcc(parseRecipientList(initialReply.bcc || ''));
     setSubject(initialReply.subject || '');
     setHtmlBody(nextHtml);
     htmlBodyRef.current = nextHtml;
-    setAttachments(initialReply.attachments || []);
+    attachmentsRef.current = nextAttachments;
+    setAttachments(nextAttachments);
     setExtraFields(Boolean(initialReply.cc || initialReply.bcc));
     setDraftId(initialReply.draftId || '');
-  }, [initialReply]);
+  }, [initialReply]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    for (const url of imageUrlsRef.current.values()) {
+      if (url.startsWith('blob:')) URL.revokeObjectURL?.(url);
+    }
+  }, []);
+  const replaceAttachments = (next) => {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  };
+  // A reply or forward quotes mail whose inline pictures belong to that mail.
+  // They are shown from its preview address; to be sent they must be files of
+  // this message, so their bytes are copied in. Saving and sending wait for it.
+  const pendingImagesRef = useRef(Promise.resolve());
+  const [uncopiedImages, setUncopiedImages] = useState(0);
+  useEffect(() => {
+    const wanted = pendingQuotedImages(htmlBodyRef.current, attachmentsRef.current);
+    if (!wanted.length || isDemo) {
+      setUncopiedImages(0);
+      return;
+    }
+    const copy = async ({ cid, src }, position) => {
+      try {
+        const response = await fetch(src, { credentials: 'same-origin' });
+        if (!response.ok) return false;
+        const contentType = String(response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase();
+        if (!isComposeImageFile({ type: contentType })) return false;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (!bytes.length || bytes.length > MAX_COMPOSE_ATTACHMENT_BYTES) return false;
+        if (findInlineAttachment(attachmentsRef.current, cid)) return true;
+        replaceAttachments([...attachmentsRef.current, {
+          filename: `image-${position + 1}.${contentType.split('/')[1].replace('jpeg', 'jpg')}`,
+          contentType,
+          size: bytes.length,
+          content: bytesToBase64(bytes),
+          contentId: cid,
+          inline: true,
+        }]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    pendingImagesRef.current = (async () => {
+      const results = await Promise.all(wanted.map(copy));
+      let failed = wanted.filter((_, index) => !results[index]);
+      // Preview addresses last a few minutes. A message that sat open longer
+      // than that needs new ones before its pictures can be copied.
+      if (failed.length && initialReply?.quotedMessageId) {
+        try {
+          const data = await api(`/messages/${encodeURIComponent(initialReply.quotedMessageId)}/remote-content`, { method: 'POST' });
+          const fresh = new Map(pendingQuotedImages(data?.htmlBody || data?.message?.htmlBody || '', [])
+            .map((item) => [item.cid.toLowerCase(), item.src]));
+          const retried = await Promise.all(failed.map((item, index) => {
+            const src = fresh.get(item.cid.toLowerCase());
+            return src ? copy({ cid: item.cid, src }, wanted.length + index) : false;
+          }));
+          failed = failed.filter((_, index) => !retried[index]);
+        } catch {
+          // Reported below.
+        }
+      }
+      // Said plainly, because the message would otherwise go out without them.
+      setUncopiedImages(failed.length);
+    })();
+  }, [initialReply]); // eslint-disable-line react-hooks/exhaustive-deps
   const onBodyChange = (next) => {
     if (next === htmlBodyRef.current) return;
     htmlBodyRef.current = next;
@@ -119,26 +239,30 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     || bccRef.current.length
     || subjectRef.current.trim()
     || htmlToPlainText(htmlBodyRef.current)
+    || /<img\b/i.test(htmlBodyRef.current)
     || attachmentsRef.current.length
     || draftIdRef.current,
   );
-  const composeBodies = () => {
+  // The body and files as they are saved and sent: pictures named by cid: or
+  // their real address, and only the files the message still uses.
+  const composeBodies = async () => {
+    await pendingImagesRef.current;
     const liveHtml = htmlBodyRef.current;
-    const storedHtml = editorHtmlToStored(liveHtml);
+    const wire = serializeComposeHtml(editorHtmlToStored(liveHtml, { compose: true }), attachmentsRef.current);
     return {
-      htmlBody: storedHtml,
-      textBody: htmlToPlainText(storedHtml || liveHtml),
+      htmlBody: wire.html,
+      textBody: htmlToPlainText(wire.html || liveHtml),
+      attachments: wire.attachments,
     };
   };
-  const draftPayload = () => ({
+  const draftPayload = async () => ({
     accountId: senderAccount?.id,
     threadId: initialReply?.threadId || null,
     to: recipientPayload(to),
     cc: recipientPayload(cc),
     bcc: recipientPayload(bcc),
     subject,
-    ...composeBodies(),
-    attachments,
+    ...(await composeBodies()),
   });
   const saveDraft = async ({ closeAfter = true } = {}) => {
     if (isSending || isSavingDraft) return false;
@@ -153,8 +277,8 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     setError('');
     setIsSavingDraft(true);
     pristineRef.current = false;
-    const payload = draftPayload();
     try {
+      const payload = await draftPayload();
       if (isDemo) {
         const localId = draftId || `preview-${Date.now()}`;
         const draft = { id: localId, ...payload, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
@@ -205,7 +329,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     const files = [...(fileList || [])];
     if (!files.length) return;
     const current = attachmentsRef.current;
-    if (current.length + files.length > MAX_COMPOSE_ATTACHMENT_COUNT) {
+    if (current.filter((item) => !item.inline).length + files.length > MAX_COMPOSE_ATTACHMENT_COUNT) {
       setError(`Attach at most ${MAX_COMPOSE_ATTACHMENT_COUNT} files.`);
       return;
     }
@@ -218,16 +342,50 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
         }
         next.push(await readFileAsAttachment(file));
       }
-      const total = next.reduce((sum, item) => sum + (Number(item.size) || 0), 0);
+      const total = liveAttachments(htmlBodyRef.current, next).reduce((sum, item) => sum + (Number(item.size) || 0), 0);
       if (total > MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES) {
         setError('Attached files together must stay under 15 MB.');
         return;
       }
       pristineRef.current = false;
-      setAttachments(next);
+      replaceAttachments(next);
       setError('');
     } catch (readError) {
       setError(readError.message || 'The file could not be attached.');
+    }
+  };
+  // A picture pasted, dropped or chosen for the body. It becomes a file of the
+  // message, shown where the caret is and sent as an inline part.
+  const insertInlineImage = async (file) => {
+    if (!isComposeImageFile(file)) {
+      setError('Only PNG, JPEG, GIF or WebP pictures can go in the message. Attach other files instead.');
+      return null;
+    }
+    // Limits count what would be sent now, not pictures already deleted from the text.
+    const current = liveAttachments(htmlBodyRef.current, attachmentsRef.current);
+    if (file.size > MAX_COMPOSE_ATTACHMENT_BYTES) {
+      setError(`${file.name || 'That picture'} is larger than 15 MB.`);
+      return null;
+    }
+    if (current.reduce((sum, item) => sum + (Number(item.size) || 0), 0) + file.size > MAX_COMPOSE_ATTACHMENT_TOTAL_BYTES) {
+      setError('Pictures and attached files together must stay under 15 MB.');
+      return null;
+    }
+    if (current.filter((item) => item.inline).length >= MAX_COMPOSE_INLINE_IMAGE_COUNT) {
+      setError(`A message can hold at most ${MAX_COMPOSE_INLINE_IMAGE_COUNT} pictures.`);
+      return null;
+    }
+    try {
+      const attachment = await inlineImageFromFile(file);
+      pristineRef.current = false;
+      replaceAttachments([...attachmentsRef.current, attachment]);
+      setError('');
+      const src = urlFor(attachment);
+      const natural = await naturalImageWidth(src);
+      return { src, cid: attachment.contentId, alt: '', width: natural > INLINE_IMAGE_DISPLAY_WIDTH ? INLINE_IMAGE_DISPLAY_WIDTH : 0 };
+    } catch (readError) {
+      setError(readError.message || 'The picture could not be added.');
+      return null;
     }
   };
   const toggleExpanded = () => {
@@ -236,9 +394,9 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     setIsMinimized(false);
     writeUiPrefs({ composeExpanded: next });
   };
-  const removeAttachment = (index) => {
+  const removeAttachment = (attachment) => {
     pristineRef.current = false;
-    setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index));
+    replaceAttachments(attachmentsRef.current.filter((item) => item !== attachment));
   };
   const onFormKeyDown = (event) => {
     if (event.key !== 'Enter' || event.defaultPrevented) return;
@@ -257,7 +415,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
     if (!senderAccount?.id && !isDemo) { setError('Connect an account before sending.'); return; }
     setError('');
     setIsSending(true);
-    const { htmlBody: nextHtml, textBody } = composeBodies();
+    const { htmlBody: nextHtml, textBody, attachments: nextAttachments } = await composeBodies();
     const payload = {
       to: recipientPayload(to),
       cc: recipientPayload(cc),
@@ -266,7 +424,7 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
       textBody,
       htmlBody: nextHtml,
       accountId: senderAccount?.id,
-      attachments,
+      attachments: nextAttachments,
       ...(draftId ? { draftId } : {}),
       ...(initialReply?.threadId ? { threadId: initialReply.threadId } : {}),
       ...(initialReply?.replyToMessageId ? { replyToMessageId: initialReply.replyToMessageId } : {}),
@@ -346,6 +504,8 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
             placeholder="Write your message"
             ariaLabel="Message body"
             autoFocus={!focusRecipients}
+            onInsertImage={insertInlineImage}
+            imageAccept={COMPOSE_IMAGE_TYPES}
           />
           {senderAccount?.signature && (
             <div
@@ -353,17 +513,22 @@ export function ComposeModal({ account, accounts, contacts = [], isDemo, onClose
               dangerouslySetInnerHTML={{ __html: signaturePreviewHtml(senderAccount.signature) }}
             />
           )}
-          {attachments.length > 0 && (
+          {attachments.some((attachment) => !attachment.inline) && (
             <div className="compose-attachments" aria-label="Attachments">
-              {attachments.map((attachment, index) => (
+              {attachments.filter((attachment) => !attachment.inline).map((attachment, index) => (
                 <span className="attachment-chip" key={`${attachment.filename}-${index}`}>
                   <Icon name="attachment" size={17} />
                   <span>{attachment.filename || attachment.name || 'Attachment'}</span>
                   <small>{formatAttachmentSize(attachment.size)}</small>
-                  <IconButton label={`Remove ${attachment.filename || 'attachment'}`} onClick={() => removeAttachment(index)}><Icon name="close" size={14} /></IconButton>
+                  <IconButton label={`Remove ${attachment.filename || 'attachment'}`} onClick={() => removeAttachment(attachment)}><Icon name="close" size={14} /></IconButton>
                 </span>
               ))}
             </div>
+          )}
+          {uncopiedImages > 0 && (
+            <p className="compose-error" role="status">
+              {uncopiedImages === 1 ? 'A picture' : `${uncopiedImages} pictures`} from the quoted message could not be copied and will not be sent. Close this and open the reply again to retry.
+            </p>
           )}
           {error && <p className="compose-error" role="alert">{error}</p>}
           <div className="compose-footer">
