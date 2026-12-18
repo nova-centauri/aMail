@@ -425,7 +425,9 @@ test('to: and text plans seek candidate threads instead of scanning each thread 
   assert.doesNotMatch(afterPlan, /CORRELATED SCALAR SUBQUERY/);
   assert.doesNotMatch(after.pageSql, /EXISTS \(/);
   assert.match(beforePlan, /CORRELATED SCALAR SUBQUERY/);
-  assert.match(beforePlan, /idx_messages_analyzed/);
+  // The old per-thread EXISTS used to re-read every message of the account
+  // (idx_messages_analyzed); the folder-state index now lets it seek the thread.
+  assert.match(beforePlan, /idx_messages_folder_state \(account_id=\? AND thread_id=\?\)/);
   assert.match(before.pageSql, /EXISTS \(/);
 
   const textInput = {
@@ -444,6 +446,48 @@ test('to: and text plans seek candidate threads instead of scanning each thread 
   assert.doesNotMatch(textAfter.pageSql, /EXISTS \(/);
   assert.match(textBefore.pageSql, /messages_fts MATCH/);
   assert.match(textAfterPlan, /idx_messages_thread|messages_fts/);
+});
+
+test('folder listings and state filters are answered from the folder-state index alone', (t) => {
+  const config = tempConfig(t);
+  const db = createDatabase(config);
+  t.after(() => db.close());
+  seedScanMailbox(db, { accounts: 2, messagesPerAccount: 200 });
+  const base = { accountIds: ['acct-0', 'acct-1'], limit: 50, offset: 0, nowIso: NOW_ISO };
+  const cases = [
+    { folder: 'sent', hideQuiet: true },
+    { folder: 'all', hideQuiet: true },
+    { folder: 'archive', hideQuiet: true },
+    { folder: 'starred', hideQuiet: true },
+    { folder: 'inbox', parsed: parseMailboxQuery('is:unanalyzed') },
+    { folder: 'inbox', parsed: parseMailboxQuery('is:unread has:attachment') },
+    { folder: 'all', parsed: parseMailboxQuery('after:2026-01-01') },
+  ];
+  for (const input of cases) {
+    const built = buildConversationSearch({ ...base, ...input });
+    for (const sql of [built.pageSql, built.countSql, built.categorySql]) {
+      const plan = planText(db, sql, built.params);
+      // "COVERING" is the point: a plain "USING INDEX" opens each message row,
+      // and on an encrypted mailbox that decrypts its body.
+      assert.match(plan, /SEARCH m USING COVERING INDEX idx_messages_folder_state/, `${JSON.stringify(input)}\n${plan}`);
+      assert.doesNotMatch(plan, /SCAN m\b/);
+    }
+  }
+});
+
+test('the drafts badge and the draft list seek draft rows instead of walking each account', (t) => {
+  const config = tempConfig(t);
+  const db = createDatabase(config);
+  t.after(() => db.close());
+  seedScanMailbox(db, { accounts: 2, messagesPerAccount: 200 });
+  const listPlan = planText(db, `SELECT * FROM messages INDEXED BY idx_messages_drafts
+    WHERE account_id = ? AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0
+    ORDER BY COALESCE(received_at, sent_at, created_at) DESC`, ['acct-0']);
+  assert.match(listPlan, /idx_messages_drafts/);
+  assert.doesNotMatch(listPlan, /TEMP B-TREE/);
+  const badgePlan = planText(db, `SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts
+    WHERE account_id IN (?, ?) AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0`, ['acct-0', 'acct-1']);
+  assert.match(badgePlan, /SEARCH messages USING INDEX idx_messages_drafts \(account_id=\?\)/);
 });
 
 test('candidate hits beat a full-scan to: search on a few thousand messages', (t) => {

@@ -602,6 +602,33 @@ function initSchema(db) {
   ensureIndex(db, 'idx_messages_inbox_list', `CREATE INDEX idx_messages_inbox_list
     ON messages(account_id, COALESCE(sent_at, received_at, created_at) DESC, thread_id, id, smart_category, snoozed_until)
     WHERE mailbox = 'INBOX' AND is_archived = 0 AND is_trashed = 0 AND is_spam = 0 AND COALESCE(is_draft, 0) = 0`);
+  // The Drafts badge and the draft list run on every mailbox load. Without this
+  // they walk each account's whole message table, bodies included, to find a
+  // handful of rows; on an encrypted database that decrypts all of it each time.
+  ensureIndex(db, 'idx_messages_drafts', `CREATE INDEX idx_messages_drafts
+    ON messages(account_id, COALESCE(received_at, sent_at, created_at) DESC, id)
+    WHERE is_draft = 1 AND is_trashed = 0 AND is_spam = 0`);
+  // Only the oldest partial schemas lack these columns; they cannot list mail
+  // by folder at all, so they go without the folder-state index.
+  const listingColumns = new Set(db.prepare('PRAGMA table_info(messages)').all().map((column) => column.name));
+  const hasListingColumns = (...names) => names.every((name) => listingColumns.has(name));
+  // Every column a folder listing or an is:/has:/before:/after: filter reads,
+  // so Starred, Sent, All Mail, Archive, Trash, Spam and the agent queue are
+  // answered from this index. The flags sit after the bodies in a message row;
+  // reading them from the table decrypts the whole mailbox on each listing.
+  if (hasListingColumns(
+    'smart_category', 'mailbox', 'is_archived', 'is_trashed', 'is_spam', 'is_draft', 'is_sent',
+    'is_starred', 'is_read', 'snoozed_until', 'analyzed_at', 'source_imported', 'attachments_json',
+    'sent_at', 'received_at', 'created_at',
+  )) {
+    ensureIndex(db, 'idx_messages_folder_state', `CREATE INDEX idx_messages_folder_state
+      ON messages(
+        account_id, thread_id, COALESCE(sent_at, received_at, created_at) DESC, id,
+        smart_category, mailbox, is_archived, is_trashed, is_spam, is_draft, is_sent,
+        is_starred, is_read, snoozed_until, analyzed_at, source_imported,
+        (CASE WHEN json_valid(attachments_json) AND json_array_length(attachments_json) > 0 THEN 1 ELSE 0 END)
+      )`);
+  }
   ensureIndex(db, 'idx_messages_from_email', `CREATE INDEX idx_messages_from_email
     ON messages(lower(from_email), account_id)`);
   ensureIndex(db, 'idx_messages_from_local', `CREATE INDEX idx_messages_from_local
@@ -1342,7 +1369,7 @@ export function createRepositories(db) {
       ) AS snoozed,
       (
         (SELECT COUNT(*) FROM drafts WHERE account_id = @accountId)
-        + (SELECT COUNT(*) FROM messages WHERE account_id = @accountId AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
+        + (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts WHERE account_id = @accountId AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
       ) AS drafts,
       (
         SELECT COUNT(DISTINCT thread_id) FROM messages INDEXED BY idx_messages_badge_inbox
@@ -1459,7 +1486,7 @@ export function createRepositories(db) {
     draftById: db.prepare('SELECT * FROM drafts WHERE id = ?'),
     draftList: db.prepare('SELECT * FROM drafts WHERE account_id = ? ORDER BY updated_at DESC'),
     draftListAll: db.prepare('SELECT * FROM drafts ORDER BY updated_at DESC'),
-    providerDraftMessages: db.prepare(`SELECT * FROM messages
+    providerDraftMessages: db.prepare(`SELECT * FROM messages INDEXED BY idx_messages_drafts
       WHERE account_id = ? AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0
       ORDER BY COALESCE(received_at, sent_at, created_at) DESC`),
     draftInsert: db.prepare(`INSERT INTO drafts (
@@ -1908,7 +1935,7 @@ export function createRepositories(db) {
             ) AS snoozed,
             (
               (SELECT COUNT(*) FROM drafts WHERE account_id IN (${placeholders}))
-              + (SELECT COUNT(*) FROM messages
+              + (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts
                  WHERE account_id IN (${placeholders}) AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
             ) AS drafts,
             (

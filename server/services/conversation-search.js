@@ -4,6 +4,13 @@
  */
 import { mailboxQueryIsActive } from '../mail/search-query.js';
 
+/**
+ * Covers every column the folder predicates and the per-thread stats read, so
+ * a listing with no candidate hit set never opens a message row (and so never
+ * decrypts a body). Defined in db.js.
+ */
+export const FOLDER_STATE_INDEX = 'idx_messages_folder_state';
+
 export function folderPredicate(alias) {
   const a = alias;
   return `CASE @folder
@@ -293,18 +300,25 @@ export function cheapWindowedListingSql({ accountSql, hideQuiet, category, folde
   const cte = `WITH latest AS MATERIALIZED (
       SELECT thread_id, account_id, latest_at, latest_category
       FROM (
-        SELECT
-          m.thread_id AS thread_id,
-          m.account_id AS account_id,
-          m.smart_category AS latest_category,
-          COALESCE(m.sent_at, m.received_at, m.created_at) AS latest_at,
+        SELECT thread_id, account_id, latest_at, latest_category,
           ROW_NUMBER() OVER (
-            PARTITION BY m.account_id, m.thread_id
-            ORDER BY COALESCE(m.sent_at, m.received_at, m.created_at) DESC, m.id DESC
+            PARTITION BY account_id, thread_id
+            ORDER BY latest_at DESC, id DESC
           ) AS rk
-        FROM messages m${folder === 'inbox' ? ' INDEXED BY idx_messages_inbox_list' : ''}
-        WHERE ${accountSql}
-          AND ${rankedWhere}
+        FROM (
+          -- Kept apart from the window on purpose: a SELECT that has both a
+          -- window function and an indexed expression in its result reads the
+          -- expression from the message row, not from the index.
+          SELECT
+            m.thread_id AS thread_id,
+            m.account_id AS account_id,
+            m.id AS id,
+            m.smart_category AS latest_category,
+            COALESCE(m.sent_at, m.received_at, m.created_at) AS latest_at
+          FROM messages m INDEXED BY ${folder === 'inbox' ? 'idx_messages_inbox_list' : FOLDER_STATE_INDEX}
+          WHERE ${accountSql}
+            AND ${rankedWhere}
+        ) candidates
       ) ranked
       WHERE rk = 1
     )`;
@@ -601,27 +615,33 @@ export function buildConversationSearch(input = {}) {
   const hitsName = hitNames.length > 1 ? 'thread_hits' : (hitNames[0] || null);
   const rankedSource = hitsName
     ? rankedSourceFromHits(hitsName, accountSql)
-    : `FROM messages m
+    : `FROM messages m INDEXED BY ${FOLDER_STATE_INDEX}
       WHERE ${accountSql}
         AND ${folderPredicate('m')}`;
+  // The inner SELECT has no window function, so its indexed expressions (the
+  // timestamp and the attachment flag) are read from FOLDER_STATE_INDEX.
   const statsCtes = (sourceSql) => `ranked AS (
-      SELECT
-        m.thread_id AS thread_id,
-        m.account_id AS account_id,
-        m.id AS id,
-        m.is_read AS is_read,
-        m.is_starred AS is_starred,
-        m.analyzed_at AS analyzed_at,
-        CASE WHEN json_valid(m.attachments_json) AND json_array_length(m.attachments_json) > 0
-          THEN 1 ELSE 0 END AS has_attachment,
-        m.smart_category AS smart_category,
-        COALESCE(m.source_imported, 1) AS source_imported,
-        COALESCE(m.sent_at, m.received_at, m.created_at) AS ts,
+      SELECT thread_id, account_id, id, is_read, is_starred, analyzed_at,
+        has_attachment, smart_category, source_imported, ts,
         ROW_NUMBER() OVER (
-          PARTITION BY m.account_id, m.thread_id
-          ORDER BY COALESCE(m.sent_at, m.received_at, m.created_at) DESC, m.id DESC
+          PARTITION BY account_id, thread_id
+          ORDER BY ts DESC, id DESC
         ) AS rk
-      ${sourceSql}
+      FROM (
+        SELECT
+          m.thread_id AS thread_id,
+          m.account_id AS account_id,
+          m.id AS id,
+          m.is_read AS is_read,
+          m.is_starred AS is_starred,
+          m.analyzed_at AS analyzed_at,
+          CASE WHEN json_valid(m.attachments_json) AND json_array_length(m.attachments_json) > 0
+            THEN 1 ELSE 0 END AS has_attachment,
+          m.smart_category AS smart_category,
+          COALESCE(m.source_imported, 1) AS source_imported,
+          COALESCE(m.sent_at, m.received_at, m.created_at) AS ts
+        ${sourceSql}
+      ) candidates
     ),
     stats AS (
       SELECT
