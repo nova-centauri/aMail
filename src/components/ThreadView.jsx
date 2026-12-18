@@ -175,7 +175,7 @@ function MessageBody({ message, onLoadRemote, allowPrivateImages, autoLoadImages
   );
 }
 
-function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onReplyAll, onForward, onContextMenu, allowPrivateImages, autoLoadImages, downloadProgress, onDownloadAttachment, cardRef }) {
+function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onReplyAll, onForward, onContextMenu, allowPrivateImages, autoLoadImages, downloadProgress, onDownloadAttachment }) {
   const from = message.from || {};
   const recipientList = formatRecipients(message.to);
   const canReplyAll = [...recipientArray(message.to), ...recipientArray(message.cc)].length > 1;
@@ -186,7 +186,7 @@ function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onRep
     onContextMenu?.(event, message, { expanded, canReplyAll });
   };
   return (
-    <article ref={cardRef} className={`message-card email-light ${expanded ? 'is-expanded' : ''}`} onContextMenu={onContextMenu ? handleContextMenu : undefined}>
+    <article className={`message-card email-light ${expanded ? 'is-expanded' : ''}`} onContextMenu={onContextMenu ? handleContextMenu : undefined}>
       <button type="button" className="message-summary" onClick={onToggle} aria-expanded={expanded}>
         <Avatar person={from} size="md" />
         <span className="message-sender"><strong>{from.name || from.email || 'Unknown sender'}</strong><small>{expanded ? (from.email || '') : message.body?.replace(/\s+/g, ' ').slice(0, 88)}</small></span>
@@ -214,9 +214,11 @@ function MessageCard({ message, expanded, onToggle, onLoadRemote, onReply, onRep
   );
 }
 
+// Newest first: the reply you opened the conversation for is at the top, and
+// the history reads downward from there.
 function conversationMessages(thread) {
   const messages = thread.messages?.length ? thread.messages : [normalizeMessage(thread)];
-  return [...messages].sort((left, right) => String(left.timestamp || '').localeCompare(String(right.timestamp || '')));
+  return [...messages].sort((left, right) => String(right.timestamp || '').localeCompare(String(left.timestamp || '')));
 }
 
 export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemote, onReply, onReplyAll, onForward, onToggleStar, onNotice, allowPrivateImages, autoLoadImages = false }) {
@@ -247,17 +249,13 @@ export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemot
   const stagedRef = useRef(new Map());
   const abortRef = useRef(null);
   const scrollerRef = useRef(null);
-  const latestRef = useRef(null);
   const [downloadProgress, setDownloadProgress] = useState({});
   const attachmentKey = sourceMessages.map((message) => (message.attachments || []).map((attachment, index) => attachmentDownloadKey(message.id, attachment, index)).join(',')).join('|');
   const bodiesPending = sourceMessages.some((message) => message.sourceImported === false);
 
+  // The newest message is the first card, so a conversation opens at the top.
   useEffect(() => {
-    const scroller = scrollerRef.current;
-    const latest = latestRef.current;
-    if (!scroller || !latest) return;
-    const fits = latest.offsetTop + latest.offsetHeight <= scroller.clientHeight + 8;
-    scroller.scrollTop = fits ? 0 : Math.max(0, latest.offsetTop - 8);
+    if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
   }, [thread.id, messageKey]);
 
   useEffect(() => {
@@ -368,10 +366,9 @@ export function ThreadView({ thread, activeFolder, onBack, onAction, onLoadRemot
           </div>
         </div>
         <div className="conversation-stack" key={messageKey}>
-          {sourceMessages.map((message, index) => (
+          {sourceMessages.map((message) => (
             <MessageCard
               key={message.id}
-              cardRef={index === sourceMessages.length - 1 ? latestRef : undefined}
               message={message}
               expanded={expandedIds.has(message.id)}
               onToggle={() => toggleExpanded(message.id)}
