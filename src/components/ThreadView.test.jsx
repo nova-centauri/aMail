@@ -38,6 +38,14 @@ describe('ThreadView', () => {
     expect(screen.queryByText(/Maya Chen wrote/)).not.toBeInTheDocument();
   });
 
+  it('puts the newest message at the top', () => {
+    render(<ThreadView thread={thread} activeFolder="inbox" onBack={vi.fn()} onAction={vi.fn()} onLoadRemote={vi.fn()} onReply={vi.fn()} onReplyAll={vi.fn()} onForward={vi.fn()} onToggleStar={vi.fn()} allowPrivateImages={false} />);
+    const cards = screen.getAllByRole('article');
+    expect(cards[0]).toHaveTextContent('Sam Rivera');
+    expect(cards[0]).toHaveTextContent('Looks excellent.');
+    expect(cards[1]).toHaveTextContent('Maya Chen');
+  });
+
   it('keeps one download in flight for an attachment', async () => {
     const user = userEvent.setup();
     render(<ThreadView thread={thread} activeFolder="inbox" onBack={vi.fn()} onAction={vi.fn()} onLoadRemote={vi.fn()} onReply={vi.fn()} onReplyAll={vi.fn()} onForward={vi.fn()} onToggleStar={vi.fn()} onNotice={vi.fn()} allowPrivateImages={false} />);
