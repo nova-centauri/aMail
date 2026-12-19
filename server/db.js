@@ -18,6 +18,9 @@ import {
   executeConversationSearch,
   fromDomainExpression,
   fromLocalPartExpression,
+  THREAD_STATS_COLUMNS,
+  THREAD_STATS_INDEX,
+  threadStatsIndexSql,
 } from './services/conversation-search.js';
 import {
   createChangeVersionStore,
@@ -608,33 +611,20 @@ function initSchema(db) {
   ensureIndex(db, 'idx_messages_drafts', `CREATE INDEX idx_messages_drafts
     ON messages(account_id, COALESCE(received_at, sent_at, created_at) DESC, id)
     WHERE is_draft = 1 AND is_trashed = 0 AND is_spam = 0`);
-  // Only the oldest partial schemas lack these columns; they cannot list mail
-  // by folder at all, so they go without the folder-state index.
-  const listingColumns = new Set(db.prepare('PRAGMA table_info(messages)').all().map((column) => column.name));
-  const hasListingColumns = (...names) => names.every((name) => listingColumns.has(name));
-  // Every column a folder listing or an is:/has:/before:/after: filter reads,
-  // so Starred, Sent, All Mail, Archive, Trash, Spam and the agent queue are
-  // answered from this index. The flags sit after the bodies in a message row;
-  // reading them from the table decrypts the whole mailbox on each listing.
-  if (hasListingColumns(
-    'smart_category', 'mailbox', 'is_archived', 'is_trashed', 'is_spam', 'is_draft', 'is_sent',
-    'is_starred', 'is_read', 'snoozed_until', 'analyzed_at', 'source_imported', 'attachments_json',
-    'sent_at', 'received_at', 'created_at',
-  )) {
-    ensureIndex(db, 'idx_messages_folder_state', `CREATE INDEX idx_messages_folder_state
-      ON messages(
-        account_id, thread_id, COALESCE(sent_at, received_at, created_at) DESC, id,
-        smart_category, mailbox, is_archived, is_trashed, is_spam, is_draft, is_sent,
-        is_starred, is_read, snoozed_until, analyzed_at, source_imported,
-        (CASE WHEN json_valid(attachments_json) AND json_array_length(attachments_json) > 0 THEN 1 ELSE 0 END)
-      )`);
-  }
   ensureIndex(db, 'idx_messages_from_email', `CREATE INDEX idx_messages_from_email
     ON messages(lower(from_email), account_id)`);
   ensureIndex(db, 'idx_messages_from_local', `CREATE INDEX idx_messages_from_local
     ON messages(${fromLocalPartExpression()}, account_id)`);
   ensureIndex(db, 'idx_messages_from_domain', `CREATE INDEX idx_messages_from_domain
     ON messages(${fromDomainExpression()}, account_id)`);
+  // Search filters on conversation state (after:, before:, is:unread,
+  // is:unanalyzed, has:attachment, ...) read only this index, never the
+  // body-carrying message rows. Built once on upgrade. Older partial schemas
+  // (classification-only migrations) lack the mail-state columns and skip it.
+  const threadStatsColumns = new Set(db.prepare('PRAGMA table_info(messages)').all().map((column) => column.name));
+  if (THREAD_STATS_COLUMNS.every((column) => threadStatsColumns.has(column))) {
+    ensureIndex(db, THREAD_STATS_INDEX, threadStatsIndexSql());
+  }
 
   // Rules are partly operator-configured (ops-digest sources), so a changed
   // fingerprint reclassifies everything rather than only version-stale rows.
