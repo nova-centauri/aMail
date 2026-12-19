@@ -425,7 +425,7 @@ test('to: and text plans seek candidate threads instead of scanning each thread 
   assert.doesNotMatch(afterPlan, /CORRELATED SCALAR SUBQUERY/);
   assert.doesNotMatch(after.pageSql, /EXISTS \(/);
   assert.match(beforePlan, /CORRELATED SCALAR SUBQUERY/);
-  assert.match(beforePlan, /idx_messages_analyzed/);
+  assert.match(beforePlan, /idx_messages_thread_stats/);
   assert.match(before.pageSql, /EXISTS \(/);
 
   const textInput = {

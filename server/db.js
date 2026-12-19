@@ -18,6 +18,9 @@ import {
   executeConversationSearch,
   fromDomainExpression,
   fromLocalPartExpression,
+  THREAD_STATS_COLUMNS,
+  THREAD_STATS_INDEX,
+  threadStatsIndexSql,
 } from './services/conversation-search.js';
 import {
   createChangeVersionStore,
@@ -608,6 +611,14 @@ function initSchema(db) {
     ON messages(${fromLocalPartExpression()}, account_id)`);
   ensureIndex(db, 'idx_messages_from_domain', `CREATE INDEX idx_messages_from_domain
     ON messages(${fromDomainExpression()}, account_id)`);
+  // Search filters on conversation state (after:, before:, is:unread,
+  // is:unanalyzed, has:attachment, ...) read only this index, never the
+  // body-carrying message rows. Built once on upgrade. Older partial schemas
+  // (classification-only migrations) lack the mail-state columns and skip it.
+  const threadStatsColumns = new Set(db.prepare('PRAGMA table_info(messages)').all().map((column) => column.name));
+  if (THREAD_STATS_COLUMNS.every((column) => threadStatsColumns.has(column))) {
+    ensureIndex(db, THREAD_STATS_INDEX, threadStatsIndexSql());
+  }
 
   // Rules are partly operator-configured (ops-digest sources), so a changed
   // fingerprint reclassifies everything rather than only version-stale rows.
