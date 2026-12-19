@@ -9,6 +9,7 @@ import { errorHandler, notFound } from './middleware/errors.js';
 import { accessGate, createAuthenticator } from './middleware/auth.js';
 import { logSerializers } from './logging.js';
 import { requestTiming } from './middleware/request-timing.js';
+import { hashedAssets, IMMUTABLE_CACHE_CONTROL } from './middleware/static-assets.js';
 import { createDeepSearchService } from './services/deep-search.js';
 import { createEventLoopWatchdog } from './services/event-loop-watchdog.js';
 import { browserOriginGuard, needsLargeJsonBody } from './middleware/request-security.js';
@@ -98,7 +99,19 @@ export function createApp({ config, repos, mailService, remoteContent, logger, p
   app.use('/api', notFound);
 
   if (fs.existsSync(config.staticDir)) {
-    app.use(express.static(config.staticDir, { index: false, maxAge: config.env === 'production' ? '1h' : 0 }));
+    const production = config.env === 'production';
+    // Content-named build files: compressed once, then cached by the browser
+    // for good. index.html below names the current ones and is always revalidated.
+    app.use('/assets', hashedAssets(path.join(config.staticDir, 'assets'), { immutable: production }));
+    app.use(express.static(config.staticDir, {
+      index: false,
+      maxAge: production ? '1h' : 0,
+      setHeaders(response, filePath) {
+        if (production && path.dirname(filePath) === path.join(config.staticDir, 'assets')) {
+          response.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+        }
+      },
+    }));
     app.get(/^(?!\/(?:api|mcp|oauth|\.well-known)(?:\/|$)).*/, (request, response, next) => {
       if (!request.accepts('html')) return next();
       response.sendFile(path.join(config.staticDir, 'index.html'));
