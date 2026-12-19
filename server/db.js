@@ -605,6 +605,12 @@ function initSchema(db) {
   ensureIndex(db, 'idx_messages_inbox_list', `CREATE INDEX idx_messages_inbox_list
     ON messages(account_id, COALESCE(sent_at, received_at, created_at) DESC, thread_id, id, smart_category, snoozed_until)
     WHERE mailbox = 'INBOX' AND is_archived = 0 AND is_trashed = 0 AND is_spam = 0 AND COALESCE(is_draft, 0) = 0`);
+  // The Drafts badge and the draft list run on every mailbox load. Without this
+  // they walk each account's whole message table, bodies included, to find a
+  // handful of rows; on an encrypted database that decrypts all of it each time.
+  ensureIndex(db, 'idx_messages_drafts', `CREATE INDEX idx_messages_drafts
+    ON messages(account_id, COALESCE(received_at, sent_at, created_at) DESC, id)
+    WHERE is_draft = 1 AND is_trashed = 0 AND is_spam = 0`);
   ensureIndex(db, 'idx_messages_from_email', `CREATE INDEX idx_messages_from_email
     ON messages(lower(from_email), account_id)`);
   ensureIndex(db, 'idx_messages_from_local', `CREATE INDEX idx_messages_from_local
@@ -1353,7 +1359,7 @@ export function createRepositories(db) {
       ) AS snoozed,
       (
         (SELECT COUNT(*) FROM drafts WHERE account_id = @accountId)
-        + (SELECT COUNT(*) FROM messages WHERE account_id = @accountId AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
+        + (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts WHERE account_id = @accountId AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
       ) AS drafts,
       (
         SELECT COUNT(DISTINCT thread_id) FROM messages INDEXED BY idx_messages_badge_inbox
@@ -1470,7 +1476,7 @@ export function createRepositories(db) {
     draftById: db.prepare('SELECT * FROM drafts WHERE id = ?'),
     draftList: db.prepare('SELECT * FROM drafts WHERE account_id = ? ORDER BY updated_at DESC'),
     draftListAll: db.prepare('SELECT * FROM drafts ORDER BY updated_at DESC'),
-    providerDraftMessages: db.prepare(`SELECT * FROM messages
+    providerDraftMessages: db.prepare(`SELECT * FROM messages INDEXED BY idx_messages_drafts
       WHERE account_id = ? AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0
       ORDER BY COALESCE(received_at, sent_at, created_at) DESC`),
     draftInsert: db.prepare(`INSERT INTO drafts (
@@ -1919,7 +1925,7 @@ export function createRepositories(db) {
             ) AS snoozed,
             (
               (SELECT COUNT(*) FROM drafts WHERE account_id IN (${placeholders}))
-              + (SELECT COUNT(*) FROM messages
+              + (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts
                  WHERE account_id IN (${placeholders}) AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0)
             ) AS drafts,
             (

@@ -446,6 +446,39 @@ test('to: and text plans seek candidate threads instead of scanning each thread 
   assert.match(textAfterPlan, /idx_messages_thread|messages_fts/);
 });
 
+test('folder listings are answered from the thread-stats index alone', (t) => {
+  const config = tempConfig(t);
+  const db = createDatabase(config);
+  t.after(() => db.close());
+  seedScanMailbox(db, { accounts: 2, messagesPerAccount: 200 });
+  const base = { accountIds: ['acct-0', 'acct-1'], hideQuiet: true, limit: 50, offset: 0, nowIso: NOW_ISO };
+  for (const folder of ['sent', 'all', 'archive', 'starred', 'trash', 'spam', 'snoozed']) {
+    const built = buildConversationSearch({ ...base, folder });
+    for (const sql of [built.pageSql, built.countSql, built.categorySql]) {
+      const plan = planText(db, sql, built.params);
+      // "COVERING" is the point: a plain "USING INDEX" opens each message row,
+      // and on an encrypted mailbox that decrypts its body.
+      assert.match(plan, /SEARCH m USING COVERING INDEX idx_messages_thread_stats/, `${folder}\n${plan}`);
+      assert.doesNotMatch(plan, /SCAN m\b/);
+    }
+  }
+});
+
+test('the drafts badge and the draft list seek draft rows instead of walking each account', (t) => {
+  const config = tempConfig(t);
+  const db = createDatabase(config);
+  t.after(() => db.close());
+  seedScanMailbox(db, { accounts: 2, messagesPerAccount: 200 });
+  const listPlan = planText(db, `SELECT * FROM messages INDEXED BY idx_messages_drafts
+    WHERE account_id = ? AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0
+    ORDER BY COALESCE(received_at, sent_at, created_at) DESC`, ['acct-0']);
+  assert.match(listPlan, /idx_messages_drafts/);
+  assert.doesNotMatch(listPlan, /TEMP B-TREE/);
+  const badgePlan = planText(db, `SELECT COUNT(*) FROM messages INDEXED BY idx_messages_drafts
+    WHERE account_id IN (?, ?) AND is_draft = 1 AND is_trashed = 0 AND is_spam = 0`, ['acct-0', 'acct-1']);
+  assert.match(badgePlan, /SEARCH messages USING INDEX idx_messages_drafts \(account_id=\?\)/);
+});
+
 test('candidate hits beat a full-scan to: search on a few thousand messages', (t) => {
   const config = tempConfig(t);
   const db = createDatabase(config);

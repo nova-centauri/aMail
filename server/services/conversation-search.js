@@ -365,18 +365,26 @@ export function cheapWindowedListingSql({ accountSql, hideQuiet, category, folde
   const cte = `WITH latest AS MATERIALIZED (
       SELECT thread_id, account_id, latest_at, latest_category
       FROM (
-        SELECT
-          m.thread_id AS thread_id,
-          m.account_id AS account_id,
-          m.smart_category AS latest_category,
-          COALESCE(m.sent_at, m.received_at, m.created_at) AS latest_at,
+        SELECT thread_id, account_id, latest_at, latest_category,
           ROW_NUMBER() OVER (
-            PARTITION BY m.account_id, m.thread_id
-            ORDER BY COALESCE(m.sent_at, m.received_at, m.created_at) DESC, m.id DESC
+            PARTITION BY account_id, thread_id
+            ORDER BY latest_at DESC, id DESC
           ) AS rk
-        FROM messages m${folder === 'inbox' ? ' INDEXED BY idx_messages_inbox_list' : ''}
-        WHERE ${accountSql}
-          AND ${rankedWhere}
+        FROM (
+          -- Kept apart from the window on purpose: a SELECT that has both a
+          -- window function and an indexed expression in its result reads the
+          -- expression from the message row, not from the index. Folders other
+          -- than the inbox are answered from the thread-stats index alone.
+          SELECT
+            m.thread_id AS thread_id,
+            m.account_id AS account_id,
+            m.id AS id,
+            m.smart_category AS latest_category,
+            COALESCE(m.sent_at, m.received_at, m.created_at) AS latest_at
+          FROM messages m INDEXED BY ${folder === 'inbox' ? 'idx_messages_inbox_list' : THREAD_STATS_INDEX}
+          WHERE ${accountSql}
+            AND ${rankedWhere}
+        ) candidates
       ) ranked
       WHERE rk = 1
     )`;
